@@ -199,15 +199,25 @@ export function openTasksInOrder(tasksForView: TodoTask[], view: TodoView): Todo
     );
 }
 
-/** The done tasks, the last finished first. Favourites show none. */
-export function doneTasksInOrder(tasksForView: TodoTask[], view: TodoView): TodoTask[] {
-  return view === "favourites"
-    ? []
-    : tasksForView
-        .filter((t) => t.completed)
-        .sort((a, b) => {
-          const timeA = a.completedAt ? Date.parse(a.completedAt) : 0;
-          const timeB = b.completedAt ? Date.parse(b.completedAt) : 0;
-          return timeB - timeA;
-        });
+/**
+ * The done tasks, the last finished first. Favourites show none.
+ *
+ * A done step is in the pile too, as a card of its own, when its task is
+ * on this tab (open or done). `tasks` is every row, steps with them.
+ */
+export function doneTasksInOrder(
+  tasksForView: TodoTask[],
+  view: TodoView,
+  tasks: readonly TodoTask[] = []
+): TodoTask[] {
+  if (view === "favourites") return [];
+  const parents = new Set(tasksForView.map((t) => t.id));
+  const doneSteps = tasks.filter(
+    (t) => t.completed && t.parentTaskId != null && parents.has(t.parentTaskId)
+  );
+  return [...tasksForView.filter((t) => t.completed), ...doneSteps].sort((a, b) => {
+    const timeA = a.completedAt ? Date.parse(a.completedAt) : 0;
+    const timeB = b.completedAt ? Date.parse(b.completedAt) : 0;
+    return timeB - timeA;
+  });
 }

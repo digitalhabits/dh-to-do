@@ -976,6 +976,7 @@ async function taskActions() {
       openTasks: open,
       doneTasks: state.tasks.filter((t) => t.completed && !t.parentTaskId),
       boardColumns: { today: open.filter((t) => t.isToday), week: [], backlog: [], someday: [] },
+      todaySteps: [],
       showBoard: true,
       isSearching: false,
       somedayEnabled: false,
@@ -1196,6 +1197,7 @@ async function taskFlight() {
       openTasks: [],
       doneTasks: [],
       boardColumns: { today: [], week: [], backlog: [], someday: [] },
+      todaySteps: [],
       showBoard: false,
       isSearching: false,
       somedayEnabled: false,
@@ -2503,7 +2505,8 @@ async function boardNudge() {
   const many = (n) => Array.from({ length: n }, (_, i) => ({ id: `t${i}` }));
   const hook = renderHook((args) => {
     const [kanbanEnabled, setKanbanEnabled] = React.useState(false);
-    return { ...useBoardNudge({ kanbanEnabled, setKanbanEnabled, t: (key) => key, ...args }), kanbanEnabled };
+    // No shell: the window is the app's to size, and this page has none.
+    return { ...useBoardNudge({ kanbanEnabled, setKanbanEnabled, shellRef: { current: null }, t: (key) => key, ...args }), kanbanEnabled };
   }, { flatListTasks: many(9) });
   const r = () => hook.result();
   hook.rerender({ flatListTasks: many(10) });

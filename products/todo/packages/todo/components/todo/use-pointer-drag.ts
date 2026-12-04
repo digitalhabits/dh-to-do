@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import type { TodoApi } from "@/components/todo/use-write-tracking";
 import { planTaskDrop, positionFromNeighbours } from "@/lib/todo/board-drop";
+import { todayStepWrites } from "@/lib/todo/step-due";
 import { placeInColumn } from "@/lib/todo/board-order";
 import { describeError } from "@/lib/todo/errors";
 import { fillText } from "@/lib/todo/i18n";
@@ -267,6 +268,18 @@ export function usePointerDrag({
     suppressPersonClickUntil,
   } = drag;
 
+  /**
+   * The task a drag carries. A due step is carried as its Today card
+   * (todayStepCards), which is where the board has it: in Today, at its
+   * place there.
+   */
+  function carriedTask(taskId: string): TodoTask | undefined {
+    return (
+      boardScopeRef.current.find((task) => task.id === taskId && task.parentTaskId) ??
+      liveRef.current.state.tasks.find((task) => task.id === taskId)
+    );
+  }
+
   /** The nearest thing above `from` that scrolls and has more to show. */
   function scrollableAbove(from: Element | null): HTMLElement | null {
     let el = from as HTMLElement | null;
@@ -365,7 +378,7 @@ export function usePointerDrag({
       if (!container) return;
       steerDragAutoScroll(e.clientX, e.clientY);
       const live = liveRef.current;
-      const dragged = live.state.tasks.find((t) => t.id === taskDrag.taskId);
+      const dragged = carriedTask(taskDrag.taskId);
       // A search hides rows; it does not stop the board being a board.
       // Where the task belongs in the column it cannot see is worked out
       // by placeInColumn.
@@ -381,6 +394,8 @@ export function usePointerDrag({
         dropListId &&
         dropListId !== TODO_ALL_LIST_ID &&
         dragged &&
+        // A step is on its parent's list: it cannot go to another alone.
+        !dragged.parentTaskId &&
         dropListId !== dragged.listId
           ? dropListId
           : null;
@@ -413,9 +428,12 @@ export function usePointerDrag({
           .elementFromPoint(e.clientX, e.clientY)
           ?.closest<HTMLElement>("[data-board-column]");
         const hoverAttr = under?.dataset.boardColumn;
-        column = isTodoBoardColumn(hoverAttr)
-          ? hoverAttr
-          : boardColumnOf(dragged, live.somedayEnabled);
+        // A step's card stays in Today, the one column it has a place in.
+        column = dragged.parentTaskId
+          ? "today"
+          : isTodoBoardColumn(hoverAttr)
+            ? hoverAttr
+            : boardColumnOf(dragged, live.somedayEnabled);
         const hover = { taskId: taskDrag.taskId, column };
         boardDragHoverRef.current = hover;
         setBoardDragHover((prev) =>
@@ -745,7 +763,7 @@ export function usePointerDrag({
     // column then puts the column on Manual. A task from another column
     // leaves the sort alone: the sort puts it in place, and only where the
     // sort has nothing to go by (no due date) does the drawn order count.
-    const dragged = liveState.tasks.find((task) => task.id === taskId);
+    const dragged = carriedTask(taskId);
     const column =
       hover?.taskId === taskId
         ? hover.column
@@ -767,21 +785,33 @@ export function usePointerDrag({
       drawn.length === shown.length &&
       drawn.every((id, i) => id === shown[i]);
     if (sortedColumn && unmoved) return;
-    const writes = planTaskDrop({
+    // Today's due steps take part as their cards, at their place in Today.
+    const stepCards = boardScopeRef.current.filter((task) => task.parentTaskId);
+    const cardOf = new Map(stepCards.map((card) => [card.id, card]));
+    const planned = planTaskDrop({
       taskId,
       previewIds: ids,
       hover,
       dropListId,
       view: liveView,
-      tasks: liveState.tasks,
+      tasks: stepCards.length
+        ? liveState.tasks.map((task) => cardOf.get(task.id) ?? task)
+        : liveState.tasks,
       somedayEnabled: liveSomeday,
       now: Date.now(),
       sortedColumn,
     });
+    // A step keeps its place in Today in its own field (todayStepWrites).
+    const writes =
+      column === "today" && !dropListId ? todayStepWrites(planned, stepCards) : planned;
     for (const write of writes) void mutateTask(write.id, write.patch);
     const fromOtherColumn =
       dragged !== undefined && column !== boardColumnOf(dragged, liveSomeday);
-    if (sortedColumn && !fromOtherColumn && writes.some((write) => "position" in write.patch)) {
+    if (
+      sortedColumn &&
+      !fromOtherColumn &&
+      writes.some((write) => "position" in write.patch || "todayPosition" in write.patch)
+    ) {
       setManualColumn(column);
     }
   }

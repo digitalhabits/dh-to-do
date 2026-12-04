@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 
-const SCHEMA_VERSION: i32 = 20;
+const SCHEMA_VERSION: i32 = 21;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -615,6 +615,19 @@ impl TodoDb {
           ON todo_microsoft_tasks (list_id);
         DELETE FROM schema_version;
         INSERT INTO schema_version (version) VALUES (20);
+        "#,
+      )?;
+    }
+
+    if version < 21 {
+      // A subtask's place among the cards of the board's Today column.
+      // NULL: not placed yet, so it shows above Today's tasks. See
+      // Postgres migration 123.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN today_position REAL;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (21);
         "#,
       )?;
     }

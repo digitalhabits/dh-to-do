@@ -332,7 +332,11 @@ export async function walkTasks(page) {
     await until(() => cardOf("Oil the hinges")?.querySelector(".task-subtask-chip")?.textContent === "1/2"),
     cardOf("Oil the hinges")?.textContent
   );
-  check("a step is never a card of the board", !cardOf("Find the oil can"));
+  // Done, it is a card of the Done pile, under its task's name; never one of the open board.
+  check(
+    "a step is never a card of the board",
+    !cardOf("Find the oil can") || Boolean(cardOf("Find the oil can").closest(".done-tasks"))
+  );
 
   // The add row's duration, from its popover.
   let durRow = $("input.task-composer-input");

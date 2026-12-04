@@ -518,7 +518,6 @@ export function renderTodaySession(m: TodoPageModel) {
     reorderSessionTasks,
     addSessionTask,
     boardColumns,
-    todaySteps,
     toggleNotes,
     subtasksByTask,
     toggleSubtaskDone,
@@ -531,7 +530,7 @@ export function renderTodaySession(m: TodoPageModel) {
     its own already: two windows would show one task.
   */
   const sessionTasks = sessionIds
-    ? sessionTasksFromBoard(sessionIds, boardColumns.today, state.tasks, todaySteps)
+    ? sessionTasksFromBoard(sessionIds, boardColumns.today, state.tasks)
     : [];
   const skip = (task: TodoTask) => {
     skipSessionTask(task);
