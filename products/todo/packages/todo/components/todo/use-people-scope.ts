@@ -7,6 +7,7 @@ import {
   ME_PERSON_KEY,
   PEOPLE_SCOPE_KEY,
   mePersonIds as mePersonIdsOf,
+  doneTasksInScope,
   tasksInScope,
   THIS_DEVICE_MAKER,
   type PeopleScope,
@@ -182,9 +183,13 @@ export function usePeopleFilter({
     [openTasks, mePersonIds, makerKeys]
   );
 
+  const parentsById = React.useMemo(
+    () => new Map(tasksForView.map((task) => [task.id, task])),
+    [tasksForView]
+  );
   const filteredDoneTasks = React.useMemo(
-    () => tasksInScope(doneTasks, shownScope, mePersonIds, shownIds, makerKeys),
-    [doneTasks, shownScope, mePersonIds, shownIds, makerKeys]
+    () => doneTasksInScope(doneTasks, parentsById, shownScope, mePersonIds, shownIds, makerKeys),
+    [doneTasks, parentsById, shownScope, mePersonIds, shownIds, makerKeys]
   );
 
   return {

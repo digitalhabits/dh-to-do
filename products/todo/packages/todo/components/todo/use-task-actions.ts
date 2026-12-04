@@ -15,6 +15,7 @@ import {
 } from "@/lib/todo/native-bridge";
 import { minutesFromTyped } from "@/lib/todo/duration-input";
 import { planManualOrder } from "@/lib/todo/board-drop";
+import { todayStepWrites } from "@/lib/todo/step-due";
 import { byPosition, type ColumnOrder, type ColumnSort } from "@/lib/todo/column-sort";
 import { describeError } from "@/lib/todo/errors";
 import type { TodoView } from "@/lib/todo/list-scope";
@@ -399,9 +400,9 @@ export function useTaskActions({
     }
   }
 
-  /** Open the Today session on the column as it stands, its due steps first. */
+  /** Open the Today session on the column as it stands, due steps and all. */
   function startTodaySession() {
-    const queue = sessionQueueOf(boardColumns.today, todaySteps);
+    const queue = sessionQueueOf(boardColumns.today);
     if (queue.length === 0) return;
     setSessionIds(queue);
   }
@@ -415,14 +416,13 @@ export function useTaskActions({
   /** Take a finished task back up: not done, and first in Today again. */
   function uncompleteSessionTask(task: TodoTask) {
     void mutateTask(task.id, { completed: false });
-    // A step has no place in Today's order: the queue alone places it.
-    if (!task.parentTaskId) moveTaskToEdge(task, "top");
+    moveTaskToEdge(task, "top");
     setSessionIds((ids) => queueWithFirst(ids, task.id));
   }
 
   /** Skip: the task goes to the end of Today, and the next one runs. */
   function skipSessionTask(task: TodoTask) {
-    if (!task.parentTaskId) moveTaskToEdge(task, "bottom");
+    moveTaskToEdge(task, "bottom");
     setSessionIds((ids) => queueWithLast(ids, task.id));
   }
 
@@ -433,7 +433,8 @@ export function useTaskActions({
       .map((id) => open.find((task) => task.id === id))
       .filter((task): task is TodoTask => Boolean(task));
     const order = [...moved, ...open.filter((task) => !taskIds.includes(task.id))];
-    for (const write of planManualOrder(order, Date.now())) {
+    // A step keeps its place in Today in its own field (todayStepWrites).
+    for (const write of todayStepWrites(planManualOrder(order, Date.now()), todaySteps)) {
       void mutateTask(write.id, write.patch);
     }
     if (columnSorts.today.sort !== "manual") pickColumnSort("today", "manual");
@@ -458,6 +459,12 @@ export function useTaskActions({
   function moveTaskToEdge(task: TodoTask, edge: "top" | "bottom") {
     const step = (values: number[]) =>
       edge === "top" ? Math.min(0, ...values) - 1 : Math.max(0, ...values) + 1;
+    // A step's place is in Today alone, among Today's cards (todayStepCards).
+    if (task.parentTaskId) {
+      const others = boardColumns.today.filter((card) => card.id !== task.id && !card.completed);
+      void mutateTask(task.id, { todayPosition: step(others.map((card) => card.position)) });
+      return;
+    }
     if (view === "favourites") {
       const peers = state.tasks.filter(
         (t) => t.isFavourite && !t.completed && t.id !== task.id && !t.parentTaskId
@@ -478,7 +485,9 @@ export function useTaskActions({
         boardColumnOf(t, somedayEnabled) === column
     );
     if (columnSorts[column].sort === "manual") {
-      void mutateTask(task.id, { position: step(peers.map((t) => t.position)) });
+      // Today's due steps are cards there too, at their place in Today.
+      const stepPlaces = column === "today" ? todaySteps.map((card) => card.position) : [];
+      void mutateTask(task.id, { position: step([...peers.map((t) => t.position), ...stepPlaces]) });
       return;
     }
     // A sorted column (due date, name…): the order it shows is kept, with
@@ -892,14 +901,23 @@ export function useTaskActions({
           ...s,
           tasks: s.tasks.filter((task) => !ids.includes(task.id)),
         }));
+        /* The pile holds done steps too. A task's delete takes its steps
+           with it, so steps go first and come back last. */
+        const steps = snapshot.filter((task) => task.parentTaskId);
+        const tops = snapshot.filter((task) => !task.parentTaskId);
+        const remove = (batch: TodoTask[]) =>
+          Promise.all(
+            batch.map((task) =>
+              api(`/api/todo/tasks?id=${encodeURIComponent(task.id)}`, "DELETE")
+            )
+          );
         const restore = () => {
-          void Promise.all(snapshot.map(recreateTask)).then(refresh);
+          void Promise.all(tops.map(recreateTask))
+            .then(() => Promise.all(steps.map(recreateTask)))
+            .then(refresh);
         };
-        void Promise.all(
-          ids.map((id) =>
-            api(`/api/todo/tasks?id=${encodeURIComponent(id)}`, "DELETE")
-          )
-        )
+        void remove(steps)
+          .then(() => remove(tops))
           .then(() => showUndo(t("taskDeleted"), restore))
           .catch((err) => {
             toast.error(describeError(err, t("deleteFailed")));

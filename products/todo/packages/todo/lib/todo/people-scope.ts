@@ -105,3 +105,22 @@ export function tasksInScope<T extends ScopedTask>(
     (t) => t.assigneeIds.some((id) => selected.has(id)) || (withMe && isMyTask(t, mine, made))
   );
 }
+
+/**
+ * The done pile under a scope. A done step with people on it is shown as
+ * a task is; one with nobody on it, as its task (as the Today column's
+ * steps are). `parents` holds the tasks of the tab, by id.
+ */
+export function doneTasksInScope<T extends ScopedTask & Pick<TodoTask, "parentTaskId">>(
+  done: T[],
+  parents: ReadonlyMap<string, T>,
+  scope: PeopleScope,
+  me: string[],
+  chosen: string[],
+  makers: string[] = []
+): T[] {
+  const judgedBy = (task: T): T =>
+    task.parentTaskId && !task.assigneeIds.length ? parents.get(task.parentTaskId) ?? task : task;
+  const shown = new Set(tasksInScope([...new Set(done.map(judgedBy))], scope, me, chosen, makers));
+  return done.filter((task) => shown.has(judgedBy(task)));
+}

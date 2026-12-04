@@ -160,6 +160,13 @@ export type TodoTask = {
   expectedDurationMinutes: number | null;
   timeSpentSeconds: number;
   position: number;
+  /**
+   * A subtask's place among the cards of the board's Today column, where it
+   * shows while it is due (step-due.ts). Null: not placed yet, so it shows
+   * above Today's tasks. Top-level tasks do not use it: `position` is their
+   * place in every column.
+   */
+  todayPosition?: number | null;
   basecampId: string | null;
   remindersId: string | null;
   /**
@@ -275,6 +282,7 @@ export type TodoTaskPatch = Partial<
     | "expectedDurationMinutes"
     | "timeSpentSeconds"
     | "position"
+    | "todayPosition"
     | "remindersId"
     | "githubPublic"
   >

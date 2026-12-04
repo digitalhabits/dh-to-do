@@ -1203,8 +1203,9 @@ function renderTaskBody(m: TodoPageModel, task: TodoTask, asBoard = false) {
         window.clearTimeout(hoverNudges.get(e.currentTarget));
         if (e.button !== 0) return;
         if (task.completed) return;
-        // A step on the board stays where it is: it has no column to move to.
-        if (task.parentTaskId) return;
+        // A step's card moves within Today only, where the board shows it
+        // (todayStepCards); nowhere else is it a card to carry.
+        if (task.parentTaskId && !showBoard) return;
         // Filtering hides rows, so the order on screen is not the order of
         // the list — which is why a search used to stop a drag before it
         // began. The board knows better now: a drop there is placed in the

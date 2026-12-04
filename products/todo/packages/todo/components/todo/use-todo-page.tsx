@@ -34,6 +34,7 @@ import {
 import { useColumnSorts } from "@/components/todo/use-column-sorts";
 import { usePeopleFilter, usePeopleScopeState } from "@/components/todo/use-people-scope";
 import { useTodaySteps } from "@/components/todo/use-today-steps";
+import { withTodaySteps } from "@/lib/todo/step-due";
 import { useBoardLayout, useColumnDrag, useShellSize } from "@/components/todo/use-board-layout";
 import { useWidenForBoardAfterSettings } from "@/components/todo/board-window-fit";
 import { useIntegrationStatus, useSync, useSyncState } from "@/components/todo/use-sync";
@@ -788,7 +789,7 @@ export function useTodoPage({
     );
   }, [state.tasks, isAllListsView, hiddenOnAll]);
   const { tasksForView, openTasksSorted, doneTasks } = useViewTasks({
-    parentTasks,
+    tasks: state.tasks, parentTasks,
     view,
     isAllListsView,
     scopedListIds,
@@ -869,10 +870,11 @@ export function useTodoPage({
     for (const task of openTasksSorted) {
       byColumn[boardColumnOf(task, somedayEnabled)].push(task);
     }
+    byColumn.today = withTodaySteps(byColumn.today, todaySteps, null); // a drag finds them here
     return TODO_BOARD_COLUMNS.flatMap((column) =>
       sortColumnTasks(columnSorts[column], byColumn[column], state.people, false)
     );
-  }, [openTasksSorted, somedayEnabled, columnSorts, state.people]);
+  }, [openTasksSorted, todaySteps, somedayEnabled, columnSorts, state.people]);
   boardScopeRef.current = dragScope;
 
   const boardColumns = React.useMemo(() => {
@@ -884,11 +886,12 @@ export function useTodoPage({
           : boardColumnOf(task, somedayEnabled);
       cols[col].push(task);
     }
+    cols.today = withTodaySteps(cols.today, todaySteps, taskPreviewIds); // due steps: Today cards
     for (const column of TODO_BOARD_COLUMNS) {
       cols[column] = sortColumn(column, cols[column]);
     }
     return cols;
-  }, [boardTasks, boardDragHover, somedayEnabled, sortColumn]);
+  }, [boardTasks, todaySteps, taskPreviewIds, boardDragHover, somedayEnabled, sortColumn]);
 
   /** Single-column lists view: Today, then Soon (-ish), then Backlog. */
   const flatListTasks = React.useMemo(() => {
@@ -905,12 +908,9 @@ export function useTodoPage({
     return order.flatMap((column) => sortColumn(column, byColumn[column]));
   }, [boardTasks, boardDragHover, somedayEnabled, sortColumn]);
 
-  const { boardNudgeOpen, addedInListViewRef, answerBoardNudge } = useBoardNudge({
-    kanbanEnabled,
-    setKanbanEnabled,
-    flatListTasks,
-    t,
-  });
+  const { boardNudgeOpen, addedInListViewRef, answerBoardNudge } = useBoardNudge(
+    { kanbanEnabled, setKanbanEnabled, flatListTasks, shellRef, t }
+  );
 
   /**
    * The first and last task of every run — each board column, or the

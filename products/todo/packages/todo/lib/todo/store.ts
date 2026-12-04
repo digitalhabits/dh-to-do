@@ -149,6 +149,8 @@ function rowToTask(row: Row, assigneeIds: string[] = []): TodoTask {
         : Number(row.expected_duration_minutes),
     timeSpentSeconds: Number(row.time_spent_seconds ?? 0),
     position: Number(row.position),
+    // A board read before its migration has no such column: not placed.
+    todayPosition: row.today_position == null ? null : Number(row.today_position),
     basecampId: (row.basecamp_id as string | null) ?? null,
     remindersId: (row.reminders_id as string | null) ?? null,
     githubPublic: Boolean(row.github_public),
@@ -782,8 +784,7 @@ function taskUpdateSets(patch: TodoTaskPatch) {
     sets.push(`completed_at = ${patch.completed ? "NOW()" : "NULL"}`);
   }
   if (patch.isFavourite !== undefined) set("is_favourite", patch.isFavourite);
-  if (patch.favouritePosition !== undefined)
-    set("favourite_position", patch.favouritePosition);
+  if (patch.favouritePosition !== undefined) set("favourite_position", patch.favouritePosition);
   if (
     patch.isSomeday === true ||
     patch.isBacklog === true ||
@@ -804,14 +805,13 @@ function taskUpdateSets(patch: TodoTaskPatch) {
     if (patch.isToday !== undefined) set("is_today", patch.isToday);
     if (patch.isSomeday !== undefined) set("is_someday", patch.isSomeday);
   }
-  if (patch.showOnCalendar !== undefined)
-    set("show_on_calendar", patch.showOnCalendar);
+  if (patch.showOnCalendar !== undefined) set("show_on_calendar", patch.showOnCalendar);
   if (patch.colour !== undefined) set("colour", patch.colour);
   if (patch.expectedDurationMinutes !== undefined)
     set("expected_duration_minutes", patch.expectedDurationMinutes);
-  if (patch.timeSpentSeconds !== undefined)
-    set("time_spent_seconds", patch.timeSpentSeconds);
+  if (patch.timeSpentSeconds !== undefined) set("time_spent_seconds", patch.timeSpentSeconds);
   if (patch.position !== undefined) set("position", patch.position);
+  if (patch.todayPosition !== undefined) set("today_position", patch.todayPosition);
   if (patch.remindersId !== undefined) set("reminders_id", patch.remindersId);
   return { sets, values };
 }

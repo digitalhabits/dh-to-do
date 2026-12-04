@@ -18,12 +18,15 @@ import type { TodoTask } from "@/lib/todo/types";
  * run again on every render.
  */
 export function useViewTasks({
+  tasks,
   parentTasks,
   view,
   isAllListsView,
   scopedListIds,
   activeListId,
 }: {
+  /** Every row, steps with them: the done steps join the pile. */
+  tasks: TodoTask[];
   parentTasks: TodoTask[];
   view: TodoView;
   isAllListsView: boolean;
@@ -39,8 +42,8 @@ export function useViewTasks({
     [tasksForView, view]
   );
   const doneTasks = React.useMemo(
-    () => doneTasksInOrder(tasksForView, view),
-    [tasksForView, view]
+    () => doneTasksInOrder(tasksForView, view, tasks),
+    [tasksForView, view, tasks]
   );
   return { tasksForView, openTasksSorted, doneTasks };
 }

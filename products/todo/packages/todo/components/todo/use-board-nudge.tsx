@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "sonner";
 
 import { BOARD_NUDGE_SEEN_KEY, boardNudgeIsDue } from "@/components/todo/BoardViewNudge";
+import { widenWindowForBoard } from "@/components/todo/board-window-fit";
 import { SettingsGearIcon } from "@/components/todo/task-icons";
 import { KANBAN_KEY, persistPref } from "@/lib/todo/saved-prefs";
 import type { TodoTask } from "@/lib/todo/types";
@@ -13,11 +14,14 @@ export function useBoardNudge({
   kanbanEnabled,
   setKanbanEnabled,
   flatListTasks,
+  shellRef,
   t,
 }: {
   kanbanEnabled: boolean;
   setKanbanEnabled: React.Dispatch<React.SetStateAction<boolean>>;
   flatListTasks: TodoTask[];
+  /** The page's shell, to size the window for the board's columns. */
+  shellRef: React.RefObject<HTMLElement | null>;
   t: (key: string) => string;
 }) {
   /**
@@ -52,6 +56,9 @@ export function useBoardNudge({
     if (tryBoard) {
       setKanbanEnabled(true);
       persistPref(KANBAN_KEY, "1");
+      // As when Board View is turned on in Settings: a window too narrow
+      // for the columns grows until they stand side by side.
+      void widenWindowForBoard(shellRef.current).catch(() => {});
       return;
     }
     toast(t("boardNudgeLater"), {

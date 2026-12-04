@@ -14,7 +14,6 @@ import { ChevronLeft, History } from "lucide-react";
 
 import { AddTaskComposer } from "@/components/todo/AddTaskComposer";
 import { SortControl } from "@/components/todo/sort-control";
-import { renderTask } from "@/components/todo/todo-task-card";
 import { GrowingCards } from "@/components/todo/growing-cards";
 import type { TodoPageModel } from "@/components/todo/use-todo-page";
 import { resolveBasecampImage } from "@/lib/todo/basecamp-image";
@@ -135,7 +134,7 @@ export function renderBoardPills(
           ) : null}
         </div>
       ) : null}
-      {(m.todaySteps.length > 0 || boardColumns.today.some((task) => !task.completed)) ? (
+      {boardColumns.today.some((task) => !task.completed) ? (
         <button
           type="button"
           className="board-start-btn board-pills-start"
@@ -266,7 +265,7 @@ export function renderBoardColumn(
             </button>
           ) : null}
           {column === "today" &&
-          (m.todaySteps.length > 0 || boardColumns.today.some((task) => !task.completed)) ? (
+          boardColumns.today.some((task) => !task.completed) ? (
             <button
               type="button"
               className="board-start-btn"
@@ -277,17 +276,6 @@ export function renderBoardColumn(
             </button>
           ) : null}
         </header>
-        {/* Steps due today or before, of tasks not in Today: their own
-            group above the column's cards, out of the list that drags and
-            the Today session read. */}
-        {column === "today" && !folded ? (() => {
-          const steps = m.todaySteps;
-          return steps.length ? (
-            <div className="board-column-steps" aria-label={t("subtasks")}>
-              {steps.map((step) => renderTask(m, step))}
-            </div>
-          ) : null;
-        })() : null}
         {/* Folded, the cards stay, hidden: unfolding (or the board going
             across again) then shows them without drawing them again. */}
         <div className="board-column-tasks" style={folded ? { display: "none" } : undefined}>

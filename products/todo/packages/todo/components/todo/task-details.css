@@ -744,10 +744,9 @@
    at the right, as on the rows above. */
 .todo-shell .task-details-panel .task-subtask-add-row .task-subtask-who { display: inline-flex; min-width: 26px; justify-content: flex-end; }
 
-/* Steps due today or before, at the top of the Today column, as cards of
-   their own (stepsDueToday). Above the name, the task each is a step of:
+/* Steps due today or before, as cards of the Today column (stepsDueToday,
+   todayStepCards). Above the name, the task each is a step of:
    "↳ Parent", where the name starts, small and quiet; a click opens it. */
-.todo-shell .board-column-steps { display: flex; flex-direction: column; }
 .todo-shell .task-step-parent {
   display: flex;
   align-items: center;
