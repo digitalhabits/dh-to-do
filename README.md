@@ -13,9 +13,10 @@ developer: Dr Ulrik Lyngs).
 > the planner our team uses each day. We export each release here whole, so
 > one commit is one version rather than one change.
 >
-> It is published so the code can be read and checked. Issues are welcome:
-> tell us about a fault or an idea in the
-> [issues](https://github.com/digitalhabits/dh-to-do/issues).
+> It is open source, so you can read, change and share the code. Tell us about
+> a fault or an idea in the
+> [issues](https://github.com/digitalhabits/dh-to-do/issues). For a pull
+> request, read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 ## Features
 
@@ -144,4 +145,8 @@ Lead developer: Dr Ulrik Lyngs, ulrik@digitalhabits.org.
 
 ## Licence
 
-CC BY-NC-ND 3.0, as for versions 2.x.
+Copyright © Centre for Digital Habits CIC and contributors.
+
+The code is licensed under the GNU General Public License, version 3 only
+(`GPL-3.0-only`). See [`LICENSE`](LICENSE). The licence does not cover our
+name, logos and icons, or those of others. See [`NOTICE.md`](NOTICE.md).

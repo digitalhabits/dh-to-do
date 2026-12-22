@@ -2,7 +2,7 @@
   "name": "digital-habits-to-do",
   "version": "3.4.1",
   "private": true,
-  "license": "CC-BY-NC-ND-3.0",
+  "license": "GPL-3.0-only",
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev": "pnpm --dir apps/todo app:dev",
