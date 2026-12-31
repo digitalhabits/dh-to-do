@@ -10,7 +10,7 @@
 
 import * as React from "react";
 
-import { Calendar, Clock, CornerLeftUp, Pencil, Plus, User } from "lucide-react";
+import { AlignLeft, Calendar, Clock, CornerLeftUp, Plus, User } from "lucide-react";
 
 import { TaskDetailsActions } from "@/components/todo/todo-task-card";
 import { TaskDetailsBar } from "@/components/todo/task-details-bar";
@@ -22,6 +22,7 @@ import { DurationPopover } from "@/components/todo/DurationPopover";
 import { DuePopover } from "@/components/todo/DuePopover";
 import { ClockIcon, FocusIcon, MenuDotsIcon, MoveToBottomIcon, MoveToTopIcon, NotesIcon, TrashIcon } from "@/components/todo/task-icons";
 import { MenuPortal } from "@/components/todo/MenuPortal";
+import type { StepDue } from "@/components/todo/use-subtasks";
 import type { TodoPageModel } from "@/components/todo/use-todo-page";
 import type { TodoLang } from "@/lib/todo/i18n";
 import { resolveBasecampImage } from "@/lib/todo/basecamp-image";
@@ -30,8 +31,10 @@ import { DETAILS_MIN, DETAILS_STEP, LIST_MIN, clampDetailsWidth } from "@/lib/to
 import { boardLayoutKey } from "@/components/todo/use-board-layout";
 import { popCheck } from "@/lib/todo/list-flip";
 import { spawnCompletionParty, randomSubtaskPartyEmoji } from "@/lib/todo/task-celebration";
-import { daysUntilDue, formatDueOnShort, notesHtmlIsEmpty } from "@/lib/todo/task-draft";
-import { toggleId } from "@/lib/todo/task-helpers";
+import { daysUntilDue, formatDueOnShort, notesHtmlIsEmpty, todayDueOn } from "@/lib/todo/task-draft";
+import { withDueTime } from "@/lib/todo/due-time";
+import { dueHere } from "@/lib/todo/due-zone";
+import { dueTimeProps, toggleId } from "@/lib/todo/task-helpers";
 import { EMPTY_TASK_DRAFT } from "@/lib/todo/task-draft";
 import { boardColumnOf } from "@/lib/todo/types";
 import { type TodoPerson, type TodoTask } from "@/lib/todo/types";
@@ -113,16 +116,12 @@ function SubtaskMenu({
   parent,
   subtask,
   openIds,
-  adds = [],
 }: {
   m: TodoPageModel;
   parent: TodoTask;
   subtask: TodoTask;
   /** The parent's open subtasks, in the order shown. */
   openIds: string[];
-  /** What the step has not got yet, offered at the top: each opens its
-      picker, or the notes, from the ⋮. */
-  adds?: { label: string; icon: React.ReactNode; run: (anchor: HTMLElement) => void }[];
 }) {
   const { t } = m;
   const [anchor, setAnchor] = React.useState<HTMLElement | null>(null);
@@ -165,6 +164,8 @@ function SubtaskMenu({
       duration: subtask.expectedDurationMinutes == null ? "" : String(subtask.expectedDurationMinutes),
       assigneeIds: subtask.assigneeIds,
       dueOn: subtask.dueOn ?? null,
+      dueTime: subtask.dueTime ?? null,
+      dueZone: subtask.dueZone ?? null,
       notes: subtask.notesHtml ?? "",
       listId: parent.listId,
     });
@@ -206,11 +207,6 @@ function SubtaskMenu({
         role="menu"
         ariaLabel={t("subtaskOptions")}
       >
-        {adds.map((add) => (
-          <React.Fragment key={add.label}>
-            {item(add.label, add.icon, () => anchor && add.run(anchor))}
-          </React.Fragment>
-        ))}
         {canMoveUp ? item(t("moveToTop"), <MoveToTopIcon />, () => moveTo("top")) : null}
         {canMoveDown ? item(t("moveToBottom"), <MoveToBottomIcon />, () => moveTo("bottom")) : null}
         {subtask.completed ? null : item(t("convertToTask"), <CornerLeftUp size={16} strokeWidth={2} aria-hidden />, () => void convert())}
@@ -224,9 +220,9 @@ function SubtaskMenu({
  * The rest of a step's row (design "20c/20d"), in the row's grid: a
  * second line with its day, time and notes, each only when set and each
  * a button to change it; who it is for on the right of the first line
- * (a ghost on hover when nobody); and Focus and ⋮, which float over the
- * right end on hover so the words wrap as at rest. What is not set yet is
- * added from the ⋮.
+ * (a ghost on hover when nobody); and Focus, ⋮, day, time and notes, which
+ * float over the right end on hover so the words wrap as at rest. The last
+ * three stand where they do on the row that adds a step.
  */
 function SubtaskTail({
   m,
@@ -248,8 +244,9 @@ function SubtaskTail({
   const [picker, setPicker] = React.useState<{ kind: "due" | "duration"; anchor: HTMLElement } | null>(null);
   const close = React.useCallback(() => setPicker(null), []);
   const dueOn = subtask.dueOn ?? null;
+  const here = dueHere(subtask);
   const minutes = subtask.expectedDurationMinutes ?? null;
-  const days = dueOn ? daysUntilDue(dueOn) : null;
+  const days = here.dueOn ? daysUntilDue(here.dueOn) : null;
   const toggleNotes = () => {
     if (subtaskNotesId === subtask.id) {
       saveSubtaskNotes(subtask);
@@ -261,16 +258,27 @@ function SubtaskTail({
   const people = subtask.assigneeIds
     .map((pid) => peopleById.get(pid))
     .filter((p): p is TodoPerson => Boolean(p));
-  const adds = [
-    ...(dueOn ? [] : [{ label: t("addDueDate"), icon: <Calendar size={16} strokeWidth={2} aria-hidden />, run: (anchor: HTMLElement) => setPicker({ kind: "due", anchor }) }]),
-    ...(minutes != null ? [] : [{ label: t("addDuration"), icon: <ClockIcon />, run: (anchor: HTMLElement) => setPicker({ kind: "duration", anchor }) }]),
-    ...(subtask.notesHtml ? [] : [{ label: t("addNotes"), icon: <Pencil size={16} strokeWidth={2} aria-hidden />, run: () => toggleNotes() }]),
-  ];
+  const quick = (kind: "due" | "duration", label: string, icon: React.ReactNode) => {
+    const isOpen = picker?.kind === kind;
+    return (
+      <button
+        type="button"
+        className="task-subtask-action"
+        title={label}
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        onClick={(e) => setPicker(isOpen ? null : { kind, anchor: e.currentTarget })}
+      >
+        {icon}
+      </button>
+    );
+  };
   return (
     <>
       {dueOn || minutes != null || subtask.notesHtml ? (
         <div className="task-subtask-meta">
-          {dueOn ? (
+          {here.dueOn ? (
             <button
               type="button"
               className={`task-subtask-meta-item task-subtask-due${days != null && days <= 1 ? " is-soon" : ""}`}
@@ -278,7 +286,7 @@ function SubtaskTail({
               onClick={(e) => setPicker({ kind: "due", anchor: e.currentTarget })}
             >
               <Calendar size={13} strokeWidth={2} aria-hidden />
-              {formatDueOnShort(dueOn, lang, t)}
+              {withDueTime(formatDueOnShort(here.dueOn, lang, t), here.dueTime)}
             </button>
           ) : null}
           {minutes != null ? (
@@ -298,7 +306,7 @@ function SubtaskTail({
               className={`task-subtask-meta-item${subtaskNotesId === subtask.id ? " is-active" : ""}`}
               onClick={toggleNotes}
             >
-              <Pencil size={13} strokeWidth={2} aria-hidden />
+              <AlignLeft size={13} strokeWidth={2} aria-hidden />
               {t("fieldNotes")}
             </button>
           ) : null}
@@ -309,14 +317,28 @@ function SubtaskTail({
           <button
             type="button"
             className={`task-subtask-action task-subtask-focus${activeFocusTaskIds.has(subtask.id) ? " is-focusing" : ""}`}
-            title={activeFocusTaskIds.has(subtask.id) ? "Exit focus mode" : "Focus on this task"}
+            title={t(activeFocusTaskIds.has(subtask.id) ? "exitFocusMode" : "focusOnTask")}
             aria-label={t(activeFocusTaskIds.has(subtask.id) ? "taskStopFocus" : "taskFocus")}
             onClick={() => toggleTaskFocusPopout(subtask)}
           >
             <FocusIcon />
           </button>
         ) : null}
-        <SubtaskMenu m={m} parent={parent} subtask={subtask} openIds={openIds} adds={adds} />
+        <SubtaskMenu m={m} parent={parent} subtask={subtask} openIds={openIds} />
+        <span className="task-subtask-quick">
+          {quick("due", t("fieldDue"), <Calendar size={14} strokeWidth={2} aria-hidden />)}
+          {quick("duration", t("estimateTime"), <ClockIcon />)}
+          <button
+            type="button"
+            className="task-subtask-action"
+            title={t("notes")}
+            aria-label={t("notes")}
+            aria-expanded={subtaskNotesId === subtask.id}
+            onClick={toggleNotes}
+          >
+            <NotesIcon />
+          </button>
+        </span>
       </span>
       {assignEnabled ? (
         <span className="task-subtask-who assign-menu-wrap">
@@ -363,6 +385,7 @@ function SubtaskTail({
           close();
           if (next !== dueOn) void mutateTask(subtask.id, { dueOn: next });
         }}
+        time={dueTimeProps(subtask, (patch) => void mutateTask(subtask.id, patch))}
       />
       <DurationPopover
         open={picker?.kind === "duration"}
@@ -433,45 +456,62 @@ function SubtaskDurationButton({
  * as the task's own date.
  */
 function SubtaskDueButton({
-  dueOn,
-  onPick,
+  due,
+  onChange,
+  onDone,
   lang,
   t,
 }: {
-  dueOn: string | null;
-  onPick: (dueOn: string | null) => void;
+  due: StepDue | null;
+  onChange: (due: StepDue | null) => void;
+  /** A day was picked, which closes the picker; a time does not. */
+  onDone: () => void;
   lang: TodoLang;
   t: (key: string) => string;
 }) {
   const [anchor, setAnchor] = React.useState<HTMLElement | null>(null);
   const close = React.useCallback(() => setAnchor(null), []);
-  const days = dueOn ? daysUntilDue(dueOn) : null;
+  const here = dueHere(due ?? {});
+  const days = here.dueOn ? daysUntilDue(here.dueOn) : null;
+  const words = here.dueOn ? withDueTime(formatDueOnShort(here.dueOn, lang, t), here.dueTime) : null;
   return (
     <>
       <button
         type="button"
-        className={`task-subtask-action task-subtask-due${dueOn ? " has-value" : ""}${
+        className={`task-subtask-action task-subtask-due${due ? " has-value" : ""}${
           days != null && days <= 1 ? " is-soon" : ""
         }`}
         title={t("fieldDue")}
-        aria-label={dueOn ? `${t("fieldDue")}: ${formatDueOnShort(dueOn, lang, t)}` : t("fieldDue")}
+        aria-label={words ? `${t("fieldDue")}: ${words}` : t("fieldDue")}
         aria-haspopup="dialog"
         aria-expanded={anchor != null}
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
       >
         <Calendar size={14} strokeWidth={2} aria-hidden />
-        {dueOn ? <span>{formatDueOnShort(dueOn, lang, t)}</span> : null}
+        {words ? <span>{words}</span> : null}
       </button>
       <DuePopover
         open={anchor != null}
         anchorEl={anchor}
-        value={dueOn}
+        value={due?.dueOn ?? null}
         lang={lang}
         t={t}
         onClose={close}
         onPick={(next) => {
           setAnchor(null);
-          onPick(next);
+          onChange(next ? { ...due, dueOn: next } : null);
+          onDone();
+        }}
+        time={{
+          value: due?.dueTime ?? null,
+          zone: due?.dueZone ?? null,
+          onChange: (dueTime) =>
+            onChange(
+              dueTime
+                ? { ...due, dueOn: due?.dueOn ?? todayDueOn(), dueTime }
+                : due && { dueOn: due.dueOn }
+            ),
+          onZoneChange: (dueZone) => due && onChange({ ...due, dueZone }),
         }}
       />
     </>
@@ -489,7 +529,9 @@ function DetailsResizer({ m }: { m: TodoPageModel }) {
   /* The width as last set, before the page has drawn it: a held arrow key
      repeats faster than that, and each press must move on from the last. */
   const widthRef = React.useRef(detailsWidth);
-  widthRef.current = detailsWidth;
+  React.useInsertionEffect(() => {
+    widthRef.current = detailsWidth;
+  });
   if (detailsWidth == null || shellWidth == null) return null;
   const set = (width: number | null) => {
     const next = width == null ? null : clampDetailsWidth(width, shellWidth);
@@ -775,13 +817,11 @@ export function renderNotesOverlay(
       />
       <span className="task-subtask-actions">
         <SubtaskDueButton
-          dueOn={newSubtaskDue}
+          due={newSubtaskDue}
+          onChange={setNewSubtaskDue}
           lang={m.lang}
           t={t}
-          onPick={(next) => {
-            setNewSubtaskDue(next);
-            newSubtaskInputRef.current?.focus();
-          }}
+          onDone={() => newSubtaskInputRef.current?.focus()}
         />
         <SubtaskDurationButton
           minutes={newSubtaskDuration}

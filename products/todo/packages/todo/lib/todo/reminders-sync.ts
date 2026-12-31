@@ -2,16 +2,22 @@
  * Apple Reminders sync for a linked list. Unlike Basecamp (server-side),
  * EventKit lives on the user's Mac, so this runs in the client: the desktop
  * shell bridges to EventKit and the shared board is updated through the
- * normal to-do API. Model matches the Basecamp sync: local actions push
- * immediately (see TodoPage), so on sync the Reminders side is authoritative
- * for linked tasks, unknown reminders are pulled in, vanished ones removed,
- * and never-pushed local tasks are created in Reminders.
+ * normal to-do API. Local actions push immediately (see TodoPage). A sync
+ * settles what is left, field by field, against the state both sides last
+ * agreed on (see reminders-base.ts): the side that changed wins, and
+ * Reminders wins when both did, or when there is no record. Unknown
+ * reminders are pulled in, vanished ones removed, and never-pushed local
+ * tasks are created in Reminders.
  */
 import {
   createRemindersTask,
   fetchRemindersTasks,
+  updateRemindersDue,
   updateRemindersStatus,
+  updateRemindersTitle,
 } from "@/lib/todo/native-bridge";
+import { settle, type Settled } from "./github-merge";
+import { readRemindersBase, saveRemindersBase, type ReminderBase } from "./reminders-base";
 
 import type { TodoList, TodoTask } from "./types";
 
@@ -78,26 +84,77 @@ export type RemindersSyncProgress = {
   total: number;
 };
 
+/** More removals than this in one sync: ask the person first. */
+export const REMINDERS_REMOVE_LIMIT = 5;
+
 export type RemindersSyncOptions = {
+  /** The person said yes to removing the tasks that Reminders no longer has. */
+  confirmRemovals?: boolean;
   /** How to write to the board. The page passes its own. See `serverApi`. */
   api?: RemindersSyncApi;
   onProgress?: (progress: RemindersSyncProgress) => void;
   /** Called as soon as each pulled task is saved (for live UI). */
   onTaskPulled?: (task: TodoTask) => void;
+  /**
+   * The whole board. A reminder that is not in this list can be in another
+   * list that is linked too, and then its task goes there. Without the board
+   * the sync cannot know, and takes the reminder for deleted.
+   */
+  board?: { lists: TodoList[]; tasks: TodoTask[] };
   /** Parallel API creates when importing many reminders. */
   pullConcurrency?: number;
 };
+
+/**
+ * Reminders that the board is moving to another list now. For that moment
+ * the board and Reminders do not agree, and a sync must not settle it.
+ */
+export const remindersOnTheMove = new Set<string>();
+
+/** The other lists of the board that are linked to Reminders. */
+function otherLinkedLists(list: TodoList, board: RemindersSyncOptions["board"]): TodoList[] {
+  return (board?.lists ?? []).filter(
+    (l) => l.id !== list.id && l.remindersListId && l.remindersListId !== list.remindersListId
+  );
+}
+
+/** Where each of these reminders is now, by reminder id: a list of the board. */
+async function findInOtherLists(tasks: TodoTask[], others: TodoList[]): Promise<Map<string, string>> {
+  const wanted = new Set(tasks.map((task) => task.remindersId));
+  const found = new Map<string, string>();
+  for (const other of others) {
+    if (found.size >= wanted.size) break;
+    // An error here stops the sync, before it removes anything.
+    for (const reminder of await fetchRemindersTasks(other.remindersListId as string)) {
+      if (wanted.has(reminder.id)) found.set(reminder.id, other.id);
+    }
+  }
+  return found;
+}
 
 export async function syncRemindersList(
   list: TodoList,
   tasks: TodoTask[],
   options: RemindersSyncOptions = {}
-): Promise<{ pulled: number; pushed: number; removed: number; updated: number }> {
+): Promise<{
+  pulled: number;
+  pushed: number;
+  removed: number;
+  updated: number;
+  /**
+   * Set when Reminders no longer has many of the list's tasks: nothing was
+   * written. Run it again with `confirmRemovals` to remove them.
+   */
+  needsConfirm?: { count: number; titles: string[] };
+}> {
   if (!list.remindersListId) {
     throw new Error("List is not linked to Apple Reminders");
   }
   const api = options.api ?? serverApi;
 
+  // Read with the tasks, before Reminders answers: a change pushed in
+  // between must not make these older tasks look like the newer side.
+  const base = readRemindersBase(list.remindersListId);
   options.onProgress?.({ phase: "reading", done: 0, total: 0 });
   const remote = await fetchRemindersTasks(list.remindersListId);
   const remoteById = new Map(remote.map((r) => [r.id, r]));
@@ -105,10 +162,11 @@ export async function syncRemindersList(
   const seen = new Set<string>();
 
   const toUpdate: { task: TodoTask; reminder: (typeof remote)[number] }[] = [];
-  const toRemove: TodoTask[] = [];
+  const missing: TodoTask[] = [];
   const toPush: TodoTask[] = [];
 
   for (const task of tasks) {
+    if (task.remindersId && remindersOnTheMove.has(task.remindersId)) continue;
     if (task.remindersId && remoteById.has(task.remindersId)) {
       seen.add(task.remindersId);
       const reminder = remoteById.get(task.remindersId)!;
@@ -120,18 +178,60 @@ export async function syncRemindersList(
         toUpdate.push({ task, reminder });
       }
     } else if (task.remindersId) {
-      toRemove.push(task);
+      missing.push(task);
     } else {
       toPush.push(task);
     }
   }
 
-  const toPull = remote.filter(
-    (reminder) =>
-      !seen.has(reminder.id) &&
-      !tasks.some((task) => task.remindersId === reminder.id)
-  );
+  /*
+    A task and its reminder are in two linked lists: one of them was moved
+    where the other side did not hear of it, in the Reminders app, or on a
+    computer without it. Reminders decides, as for the words and the day. The
+    task goes to the list of its reminder, whole. It was deleted from the one
+    list and made again in the other, without its notes and its steps.
+  */
+  const others = otherLinkedLists(list, options.board);
+  const elsewhere = missing.length ? await findInOtherLists(missing, others) : new Map<string, string>();
+  const toRemove = missing.filter((task) => !elsewhere.has(task.remindersId as string));
+  if (toRemove.length > REMINDERS_REMOVE_LIMIT && !options.confirmRemovals) {
+    return {
+      ...counts,
+      needsConfirm: {
+        count: toRemove.length,
+        titles: toRemove.slice(0, REMINDERS_REMOVE_LIMIT).map((task) => task.text),
+      },
+    };
+  }
+  const otherIds = new Set(others.map((l) => l.id));
+  const toMove = missing.flatMap((task) => {
+    const listId = elsewhere.get(task.remindersId as string);
+    return listId ? [{ id: task.id, listId }] : [];
+  });
+  const toPull: typeof remote = [];
+  for (const reminder of remote) {
+    if (seen.has(reminder.id) || remindersOnTheMove.has(reminder.id)) continue;
+    const task = options.board?.tasks.find(
+      (one) => one.remindersId === reminder.id && !one.parentTaskId && otherIds.has(one.listId ?? "")
+    );
+    if (task) toMove.push({ id: task.id, listId: list.id });
+    else toPull.push(reminder);
+  }
+  for (const move of toMove) {
+    await api("/api/todo/tasks", "PATCH", move);
+    counts.updated += 1;
+  }
 
+  const agreed = new Map<string, ReminderBase>(
+    remote.map((r) => [r.id, { name: r.name, completed: r.completed, dueOn: r.dueOn ?? "" }])
+  );
+  // Not compared in this sync: the old record stays, if there is one.
+  for (const id of remindersOnTheMove) {
+    const before = base.get(id);
+    if (before && agreed.has(id)) agreed.set(id, before);
+    else agreed.delete(id);
+  }
+  let refused: unknown = null;
   if (toUpdate.length) {
     options.onProgress?.({
       phase: "updating",
@@ -139,14 +239,27 @@ export async function syncRemindersList(
       total: toUpdate.length,
     });
     let done = 0;
+    const toSend: {
+      reminder: (typeof remote)[number];
+      name: Settled<string>;
+      completed: Settled<boolean>;
+      dueOn: Settled<string>;
+    }[] = [];
     await mapPool(toUpdate, 6, async ({ task, reminder }) => {
-      await api("/api/todo/tasks", "PATCH", {
-        id: task.id,
-        text: reminder.name,
-        completed: reminder.completed,
-        dueOn: reminder.dueOn ?? null,
-      });
-      counts.updated += 1;
+      const before = base.get(reminder.id);
+      const name = settle(task.text, reminder.name, before?.name ?? null, false);
+      const completed = settle(task.completed, reminder.completed, before?.completed ?? null, false);
+      const dueOn = settle(task.dueOn ?? "", reminder.dueOn ?? "", before?.dueOn ?? null, false);
+      if (name.pull || completed.pull || dueOn.pull) {
+        await api("/api/todo/tasks", "PATCH", {
+          id: task.id,
+          ...(name.pull ? { text: name.value } : {}),
+          ...(completed.pull ? { completed: completed.value } : {}),
+          ...(dueOn.pull ? { dueOn: dueOn.value || null } : {}),
+        });
+        counts.updated += 1;
+      }
+      if (name.push || completed.push || dueOn.push) toSend.push({ reminder, name, completed, dueOn });
       done += 1;
       options.onProgress?.({
         phase: "updating",
@@ -154,6 +267,19 @@ export async function syncRemindersList(
         total: toUpdate.length,
       });
     });
+    // EventKit writes stay serial. One that Reminders refuses keeps its old
+    // record, so the next sync tries it again; the rest of the sync goes on.
+    for (const { reminder, name, completed, dueOn } of toSend) {
+      try {
+        if (name.push) await updateRemindersTitle(reminder.id, name.value);
+        if (completed.push) await updateRemindersStatus(reminder.id, completed.value);
+        if (dueOn.push) await updateRemindersDue(reminder.id, dueOn.value || null);
+        agreed.set(reminder.id, { name: name.value, completed: completed.value, dueOn: dueOn.value });
+        counts.pushed += 1;
+      } catch (err) {
+        refused ??= err;
+      }
+    }
   }
 
   if (toRemove.length) {
@@ -197,6 +323,7 @@ export async function syncRemindersList(
           id: task.id,
           remindersId: created.id,
         });
+        agreed.set(created.id, { name: task.text, completed: task.completed, dueOn: task.dueOn ?? "" });
       }
       counts.pushed += 1;
       done += 1;
@@ -236,5 +363,7 @@ export async function syncRemindersList(
     });
   }
 
+  saveRemindersBase(list.remindersListId, agreed);
+  if (refused) throw refused;
   return counts;
 }

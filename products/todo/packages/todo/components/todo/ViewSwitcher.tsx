@@ -83,7 +83,9 @@ export function ViewSwitcher({
   const [draggingId, setDraggingId] = React.useState<TodoViewId | null>(null);
   const rowRef = React.useRef<HTMLDivElement | null>(null);
   const orderRef = React.useRef(order);
-  orderRef.current = order;
+  React.useInsertionEffect(() => {
+    orderRef.current = order;
+  });
   const suppressClickUntil = React.useRef(0);
   const stopDragRef = React.useRef<(() => void) | null>(null);
 
@@ -94,7 +96,9 @@ export function ViewSwitcher({
 
   const shown = items.map((item) => item.id);
   const shownRef = React.useRef(shown);
-  shownRef.current = shown;
+  React.useInsertionEffect(() => {
+    shownRef.current = shown;
+  });
   const ordered = order
     .map((id) => items.find((item) => item.id === id))
     .filter((item): item is ViewSwitcherItem => Boolean(item));

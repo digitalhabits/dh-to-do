@@ -1,14 +1,14 @@
-# Build Digital Habits: To-Do for the two stores and for Linux, from this
-# public source.
+# Build Digital Habits: To-Do for the two stores, for Linux, and for Windows
+# computers with no Store, from this public source.
 #
 # This file is written into the public repository by the export script
 # (scripts/export-todo-mirror.mjs in the private monorepo). Edit it there, in
 # apps/todo/mirror/workflows/build.yml. A change made here is lost at the next
 # export.
 #
-# On Mac and Windows, To-Do goes out through the Mac App Store and the
-# Microsoft Store only. Linux has no store, so Linux gets a direct download
-# that updates itself. A run makes:
+# To-Do goes out through the Mac App Store and the Microsoft Store. Linux has
+# no store, and some institutions close the Microsoft Store for their staff, so
+# those two get a direct download that updates itself. A run makes:
 #
 #   mac           a universal .pkg for App Store Connect, signed with the App
 #                 Store identities, sandboxed, with the provisioning profile
@@ -16,6 +16,9 @@
 #   windows       one .msix for each architecture, for Partner Center. Not
 #                 signed: Microsoft signs it again when it takes it in.
 #                 `pnpm --dir apps/todo app:build:win-store`.
+#   windows-direct  one installer for each architecture, for people who cannot
+#                 use the Store, signed with the Centre's Azure signing
+#                 account. `pnpm --dir apps/todo app:build:win-direct`.
 #   linux         an AppImage and a .deb for x86_64 and for aarch64. The
 #                 AppImage is signed for the updater (not for the reader:
 #                 Linux has no such check). `pnpm --dir apps/todo app:build`.
@@ -25,15 +28,14 @@
 #                 Rust of each system.
 #   release       a DRAFT release "v<version>" with the packages, their
 #                 checksums, the notes from changelog.md, and latest.json for
-#                 the Linux updater. A person reads it and publishes it.
+#                 the updater. A person reads it and publishes it.
 #
-# The Linux files have no version in their names, so the website can link to
-# releases/latest/download/<name>. The Linux app asks
-# releases/latest/download/latest.json for updates (src-tauri/src/
-# linux_update.rs). "latest" is the newest PUBLISHED release, so nothing
-# reaches a Linux reader until a person publishes the draft. Publish only a
-# release that has the Linux files: with none, the Linux download links and
-# the updater find nothing.
+# The Linux files and the Windows installers have no version in their names, so
+# the website can link to releases/latest/download/<name>. Those apps ask
+# releases/latest/download/latest.json for updates (src-tauri/src/updates.rs).
+# "latest" is the newest PUBLISHED release, so nothing reaches a reader until a
+# person publishes the draft. Publish only a release that has all these files:
+# without them, the download links and the updater find nothing.
 #   submit-mac    optional. Sends the .pkg to App Store Connect with the
 #                 What's New text from changelog.md, and submits for review.
 #   submit-windows  optional. The same for Partner Center.
@@ -63,9 +65,13 @@
 #     KEYCHAIN_PASSWORD
 #         any long random value; it locks the keychain made for the run
 #     TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-#         the updater key; the Linux app holds the public half
-#         (src-tauri/tauri.linux.conf.json)
-#     The Windows build needs no secret.
+#         the updater key; the apps hold the public half
+#         (src-tauri/tauri.linux.conf.json, tauri.windows-direct.conf.json)
+#     AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_CLIENT_SECRET,
+#     AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
+#         the Centre's Azure signing account, for the Windows installers. The
+#         same values as Timer's (dh-timer).
+#     The Microsoft Store build needs no secret.
 #
 #   "store-submit"  the two submit jobs. They can put a version in front of
 #                   every user, so they have their own approval.
@@ -86,7 +92,7 @@ on:
         description: "What to build"
         type: choice
         default: all
-        options: [all, mac, windows, linux]
+        options: [all, mac, windows, windows-direct, linux]
       windows_architecture:
         description: "Windows architectures"
         type: choice
@@ -393,6 +399,139 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # The installer for people who cannot use the Microsoft Store.
+  windows-direct:
+    name: Windows installer (.exe)
+    if: inputs.platform == 'all' || inputs.platform == 'windows-direct'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        run: |
+          # Not through corepack: a corepack older than 0.36 cannot start
+          # pnpm 12, and Node 22 can bring an older one.
+          npm install -g pnpm@12.21.0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/trusted-signing-cli.exe
+            apps/todo/src-tauri/target
+          key: cargo-windows-direct-${{ hashFiles('apps/todo/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-windows-direct-
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Read the version
+        id: version
+        shell: bash
+        run: node -p "'version=' + require('./apps/todo/package.json').version" >> "$GITHUB_OUTPUT"
+
+      # Stop before the compile, not after it.
+      - name: Check the secrets
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          missing=""
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE \
+                      TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::These secrets are missing from the environment \"release\":$missing"
+            exit 1
+          fi
+
+      - name: Install trusted-signing-cli
+        shell: pwsh
+        run: |
+          if (-not (Test-Path (Join-Path $env:USERPROFILE '.cargo\bin\trusted-signing-cli.exe'))) {
+            cargo install trusted-signing-cli --locked
+          }
+
+      - name: Build
+        working-directory: apps/todo
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The Google sign-in for Google Tasks (src-tauri/src/google.rs). The
+          # two are read at compile time. With none, the app builds and has
+          # no Google row in Settings.
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          # The Microsoft sign-in for Microsoft To Do (src-tauri/src/microsoft.rs).
+          MICROSOFT_CLIENT_ID: ${{ secrets.MICROSOFT_CLIENT_ID }}
+        run: |
+          switch ('${{ inputs.windows_architecture }}') {
+            'x64'   { pnpm app:build:win-direct -x64Only }
+            'arm64' { pnpm app:build:win-direct -arm64Only }
+            default { pnpm app:build:win-direct }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Say what was built
+        shell: bash
+        working-directory: apps/todo/for-distribution
+        run: |
+          {
+            echo "## Digital Habits To-Do ${{ steps.version.outputs.version }} — Windows installers"
+            echo
+            for file in *-setup.exe; do
+              echo "- \`$file\`"
+              echo "  \`$(cut -d' ' -f1 "$file.sha256")\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest where the installers came from
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: apps/todo/for-distribution/*-setup.exe
+
+      - name: Keep the installers
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: todo-direct-windows-${{ steps.version.outputs.version }}
+          path: apps/todo/for-distribution/*-setup.exe*
+          if-no-files-found: error
+          retention-days: 30
+
   linux:
     name: Linux (${{ matrix.arch }})
     if: inputs.platform == 'all' || inputs.platform == 'linux'
@@ -614,10 +753,10 @@ jobs:
   # A draft, and only a draft. It has no public page until a person publishes
   # it. A run for the same version puts the new files over the old ones. The
   # store packages are not for installing by hand: they are here so the public
-  # record holds the exact files that went to the stores. The Linux files ARE
-  # for installing: the website links to them.
+  # record holds the exact files that went to the stores. The Linux files and
+  # the Windows installers ARE for installing: the website links to them.
   release:
-    needs: [mac, windows, linux, sbom]
+    needs: [mac, windows, windows-direct, linux, sbom]
     if: ${{ !cancelled() && !failure() && inputs.draft_release }}
     runs-on: ubuntu-latest
     permissions:
@@ -625,7 +764,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.mac.outputs.version || needs.windows.outputs.version || needs.linux.outputs.version }}
+      VERSION: ${{ needs.mac.outputs.version || needs.windows.outputs.version || needs.windows-direct.outputs.version || needs.linux.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -644,8 +783,8 @@ jobs:
           bash apps/todo/scripts/extract-changelog-section.sh "$VERSION" apps/todo/changelog.md > notes.md
           # The updater's manifest. Its addresses name this tag, so an
           # update is never a file of another release.
-          if ls files/*.AppImage.sig >/dev/null 2>&1; then
-            node apps/todo/scripts/write-linux-update-manifest.cjs "$VERSION" "https://github.com/$GH_REPO/releases/download/$tag" files > files/latest.json
+          if ls files/*.sig >/dev/null 2>&1; then
+            node apps/todo/scripts/write-update-manifest.cjs "$VERSION" "https://github.com/$GH_REPO/releases/download/$tag" files > files/latest.json
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
             if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != "true" ]; then

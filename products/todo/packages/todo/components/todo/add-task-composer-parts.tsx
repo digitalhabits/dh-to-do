@@ -11,7 +11,7 @@
 
 import * as React from "react";
 
-import { Calendar, Clock, List, ListChecks, Pencil, User, X } from "lucide-react";
+import { AlignLeft, Calendar, Clock, List, ListChecks, User, X } from "lucide-react";
 
 import { DuePopover } from "@/components/todo/DuePopover";
 import { DurationPopover } from "@/components/todo/DurationPopover";
@@ -27,7 +27,9 @@ import { pendingAttachments } from "@/lib/todo/basecamp-richtext";
 import { formatDurationShort } from "@/lib/todo/duration";
 import { firstNameOf } from "@/lib/todo/people";
 import { ListIcon, resolveListIconId } from "@/lib/todo/list-icons";
-import { formatDueOn, notesHtmlIsEmpty, type SubtaskDraft } from "@/lib/todo/task-draft";
+import { withDueTime } from "@/lib/todo/due-time";
+import { dueHere } from "@/lib/todo/due-zone";
+import { formatDueOn, notesHtmlIsEmpty, todayDueOn, type SubtaskDraft } from "@/lib/todo/task-draft";
 
 /** Keep focus where it is: a chip is a tool, not a place to land. */
 export function keepFocus(event: React.MouseEvent) {
@@ -138,7 +140,9 @@ export function composerDueChip(c: AddTaskComposerModel) {
       >
         <Calendar size={14} strokeWidth={2} aria-hidden />
         <span className="composer-chip-label">
-          {draft.dueOn ? formatDueOn(draft.dueOn, lang, t) : t("composerDue")}
+          {draft.dueOn
+            ? withDueTime(formatDueOn(dueHere(draft).dueOn as string, lang, t), dueHere(draft).dueTime)
+            : t("composerDue")}
         </span>
       </button>
       {draft.dueOn ? (
@@ -148,7 +152,7 @@ export function composerDueChip(c: AddTaskComposerModel) {
           title={t("composerClear")}
           aria-label={t("composerClear")}
           onMouseDown={keepFocus}
-          onClick={() => patch({ dueOn: null })}
+          onClick={() => patch({ dueOn: null, dueTime: null, dueZone: null })}
         >
           <X size={12} strokeWidth={2.5} aria-hidden />
         </button>
@@ -159,10 +163,23 @@ export function composerDueChip(c: AddTaskComposerModel) {
         anchorEl={dueOpen ? dueChipRef.current : null}
         value={draft.dueOn}
         onPick={(dueOn) => {
-          patch({ dueOn });
+          // The time is of the day: with no day there is none.
+          patch(dueOn ? { dueOn } : { dueOn, dueTime: null, dueZone: null });
           closeDue();
         }}
         onClose={closeDue}
+        time={{
+          value: draft.dueTime ?? null,
+          // A time with no day yet: the task is due today.
+          onChange: (dueTime) =>
+            patch(
+              dueTime
+                ? { dueOn: draft.dueOn ?? todayDueOn(), dueTime }
+                : { dueTime, dueZone: null }
+            ),
+          zone: draft.dueZone ?? null,
+          onZoneChange: (dueZone) => patch({ dueZone }),
+        }}
         calendar={
           calendarEnabled
             ? {
@@ -262,7 +279,7 @@ export function composerNotesChip(c: AddTaskComposerModel) {
       onClick={() => setNotesOpen((v) => !v)}
     >
       {/* Named, as Assign is: an icon alone did not say what it adds. */}
-      <Pencil size={15} strokeWidth={1.75} aria-hidden />
+      <AlignLeft size={15} strokeWidth={1.75} aria-hidden />
       <span className="composer-chip-label">{t("fieldNotes")}</span>
     </button>
   );

@@ -88,7 +88,9 @@ export function useFocusWindowState({
   const completeFromFocusRef = React.useRef<CompleteFromFocus>(
     completeFromFocus
   );
-  completeFromFocusRef.current = completeFromFocus;
+  React.useInsertionEffect(() => {
+    completeFromFocusRef.current = completeFromFocus;
+  });
 
   /*
     A tick the focus window gave while no board was open. The planner kept
@@ -216,6 +218,25 @@ export function useFocusChannel({
   ]);
 
   /**
+   * Wait until the focus window of a task says it ended, as it does after
+   * its own Done. The wait has an end, as below.
+   */
+  function whenFocusEnds(taskId: string): Promise<void> {
+    return new Promise((resolve) => {
+      const waiters = focusEndWaitersRef.current;
+      const done = () => {
+        window.clearTimeout(timer);
+        waiters.delete(taskId);
+        // The window says "ended" and then hides. Give the hide a moment to
+        // reach the shell before the next window asks for a place.
+        window.setTimeout(resolve, 60);
+      };
+      const timer = window.setTimeout(done, 1500);
+      waiters.set(taskId, done);
+    });
+  }
+
+  /**
    * Ask the focus window of a task to save and close, and wait until it says
    * that it did. The wait has an end: a window that never answers must not
    * stop the next one.
@@ -278,7 +299,8 @@ export function useFocusChannel({
     // own, so the board closes the one that gives way, by that window's own
     // save-and-close: its time is kept and its mark goes. The planner shell
     // has two fixed panels and points the second one at the new task itself.
-    const giveWay = standalone
+    // The Calendar app has To-Do's windows, whichever board it shows.
+    const giveWay = standalone || window.__CALENDAR_APP__ === true
       ? focusToGiveWay([...activeFocusTaskIds], task.id)
       : null;
     setActiveFocusTaskIds((prev) => new Set(prev).add(task.id));
@@ -296,5 +318,5 @@ export function useFocusChannel({
       });
   }
 
-  return { closeFocusWindowOf, toggleTaskFocusPopout };
+  return { closeFocusWindowOf, toggleTaskFocusPopout, whenFocusEnds };
 }

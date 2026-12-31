@@ -82,9 +82,11 @@ export function useSearchField({
   }, [searchInputRef, setSearchListId, setSearchQuery, setSearchRevealed]);
 
   // Cmd/Ctrl+F opens search; Escape dismisses it (modals/menus own Escape).
+  // Not Ctrl+Cmd+F: on a Mac that is "Enter Full Screen", and the page
+  // gets the key before the menu does.
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F")) {
+      if (e.metaKey !== e.ctrlKey && (e.key === "f" || e.key === "F")) {
         const active = document.activeElement as HTMLElement | null;
         if (active && (active.isContentEditable || active.closest?.("trix-editor")))
           return;

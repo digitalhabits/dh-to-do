@@ -39,10 +39,12 @@ export async function readGoogleStatus(): Promise<GoogleStatus> {
 }
 
 /** Opens the browser on Google's sign-in page. The answer comes as an event. */
-export async function startGoogleSignIn(): Promise<void> {
+export async function startGoogleSignIn(options?: { includeCalendar?: boolean }): Promise<void> {
   const call = invoke();
   if (!call) throw new Error("Google sign-in needs the desktop app.");
-  await call("start_google_auth");
+  await call("start_google_auth", {
+    includeCalendar: Boolean(options?.includeCalendar),
+  });
 }
 
 /** Forget an account, and tell Google to end the permission. */

@@ -107,7 +107,10 @@
 /* The date chip has 10px padding inside its right edge. Take some of the
    row gap back so the item after it does not sit too far away. */
 .todo-shell .task-summary-row .task-chip-due.is-set { margin-right: -6px; }
-.todo-shell .task-summary-value { display: inline-flex; align-items: center; gap: 5px; color: var(--text-tertiary); font-size: 12px; }
+/* The same size as a chip's words (12.5px). At 12px the baselines were the
+   same, but the digits of "1h" began a pixel under those of "Today 09:00"
+   and the time looked low beside the date. */
+.todo-shell .task-summary-value { display: inline-flex; align-items: center; gap: 5px; color: var(--text-tertiary); font-size: 12.5px; }
 .todo-shell .task-summary-value svg { width: 13px; height: 13px; }
 /* Keep the original round control inside the row. Its small slot stays put
    so revealing it does not move or cover the task's title. */
@@ -685,9 +688,9 @@
 
 /* A step's row in details (design "20c/20d"): a grid of the circle, the
    words and, on the right of the first line, who it is for; under the
-   words a second line with its day, time and notes, only when set. Focus
-   and ⋮ float over the right end on hover, on the row's hover colour, so
-   the words wrap as at rest. The grip stays in the gutter (absolute). */
+   words a second line with its day, time and notes, only when set. Focus,
+   ⋮, day, time and notes float over the right end on hover, on the row's
+   hover colour, so the words wrap as at rest. The grip stays in the gutter (absolute). */
 .todo-shell .task-details-panel .task-subtask-row[data-subtask-id] {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -727,13 +730,20 @@
 .todo-shell .task-details-panel .task-subtask-row[data-subtask-id] > .task-subtask-float {
   position: absolute;
   top: 3px;
-  right: 36px;
+  right: 32px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding-left: 6px;
   border-radius: 8px;
 }
+/* No column for who it is for: over the right end itself. */
+.todo-shell .task-details-panel .task-subtask-row[data-subtask-id]:not(:has(> .task-subtask-who)) > .task-subtask-float { right: 4px; }
+.todo-shell .task-subtask-quick { display: inline-flex; align-items: center; gap: 2px; }
+/* While the words are being written, only Focus and ⋮ lie over their end. */
+.todo-shell .task-details-panel .task-subtask-row[data-subtask-id]:has(> .task-subtask-text:focus) .task-subtask-quick { display: none; }
+/* Its picker is open: the button stays when the pointer goes to it. */
+.todo-shell .task-subtask-quick .task-subtask-action[aria-haspopup][aria-expanded="true"] { opacity: 1; color: var(--text-primary); }
 /* The panel's colour with the hover's over it: the row's own look, and
    solid, so it covers the words' end. */
 .todo-shell .task-details-panel .task-subtask-row[data-subtask-id]:is(:hover, :focus-within) > .task-subtask-float {

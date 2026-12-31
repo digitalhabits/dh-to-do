@@ -26,7 +26,7 @@ const DRAWN = {
   MoveIcon: "9e47ef2e0910",
   MoveToBottomIcon: "1b623487a460",
   MoveToTopIcon: "dda0437fbcbf",
-  NotesIcon: "fd53507d4a27", // the add-task box's pencil since 2026-10-25
+  NotesIcon: "7eeaea82f719", // text lines, not a pencil, since 2026-12-04 (7428f2b8)
   PlanViewIcon: "4d04e18588d1",
   SettingsGearIcon: "aa622e9ea618",
   TrashIcon: "e58bfdedbb3c",

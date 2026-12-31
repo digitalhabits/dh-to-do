@@ -1,11 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock, Trash2, X } from "lucide-react";
 
+import { CalendarTimeField } from "@/components/todo/calendar-time-field";
+import { TimeZoneSelect } from "@/components/todo/calendar-time-zone-select";
 import { MenuPortal } from "@/components/todo/MenuPortal";
+import { localTimeZone } from "@/lib/todo/calendar-events";
+import { defaultDueTime, withDueTime } from "@/lib/todo/due-time";
+import { dueHere } from "@/lib/todo/due-zone";
 import type { TodoLang } from "@/lib/todo/i18n";
-import { dateToDueOn, dueOnToDate, todayDueOn } from "@/lib/todo/task-draft";
+import { dateToDueOn, dueOnToDate, formatDueOnShort, todayDueOn } from "@/lib/todo/task-draft";
 
 function localeOf(lang: TodoLang): string {
   return lang === "da" ? "da-DK" : "en-US";
@@ -31,6 +36,30 @@ function monthGrid(year: number, month: number): Date[] {
   return Array.from({ length: 42 }, (_, i) => addDays(start, i));
 }
 
+/** "22:00 your time" (with the day, when that is another one): only for a
+    time in a zone where the clock shows something else than here. */
+function DueTimeHere({
+  day,
+  time,
+  zone,
+  lang,
+  t,
+}: {
+  day: string;
+  time: string;
+  zone: string | null;
+  lang: TodoLang;
+  t: (key: string) => string;
+}) {
+  const here = dueHere({ dueOn: day, dueTime: time, dueZone: zone });
+  if (here.dueTime === time && here.dueOn === day) return null;
+  const when =
+    here.dueOn === day
+      ? (here.dueTime as string)
+      : withDueTime(formatDueOnShort(here.dueOn as string, lang, t), here.dueTime);
+  return <span className="popover-zone-here">{t("dueYourTime").replace("{when}", when)}</span>;
+}
+
 /**
  * The due date picker (design "8b"): three preset pills on top, and a
  * mini month under them, so a common pick is one click and a specific one
@@ -47,6 +76,9 @@ export function DuePopover({
   onPick,
   onClose,
   calendar,
+  time,
+  label,
+  removable = true,
   lang,
   t,
 }: {
@@ -57,11 +89,31 @@ export function DuePopover({
   onPick: (dueOn: string | null) => void;
   onClose: () => void;
   /**
-   * The "Show on the Calendar" box. Given only when the Calendar view is on:
+   * The "Show in Months view" box. Given only when the Calendar view is on:
    * with no calendar there is nothing to show the task on. Ticking it does
    * not close the popover, because the day may still be to pick.
    */
   calendar?: { checked: boolean; onChange: (checked: boolean) => void };
+  /**
+   * The time on the day, where a task can have one. Null is a day with no
+   * time, which is the usual task: the row then only offers "Add time".
+   * `onChange(null)` takes the time away. Picking a time does not close
+   * the popover. A time picked with no day yet: the caller gives the day.
+   *
+   * With a time comes its time zone, as an event has. Null is a time that
+   * is the same wherever the reader is; the line then names the reader's
+   * own zone.
+   */
+  time?: {
+    value: string | null;
+    onChange: (time: string | null) => void;
+    zone: string | null;
+    onZoneChange: (zone: string) => void;
+  };
+  /** The dialog's name for a screen reader; "Due" when not given. */
+  label?: string;
+  /** False where a date must stay set (an event's): no "Remove" row. */
+  removable?: boolean;
   lang: TodoLang;
   t: (key: string) => string;
 }) {
@@ -74,6 +126,9 @@ export function DuePopover({
   const [cursor, setCursor] = React.useState<Date>(selected ?? todayDate);
   const gridRef = React.useRef<HTMLDivElement | null>(null);
   const [focusCursor, setFocusCursor] = React.useState(false);
+  /* The list of zones makes the popover taller: drawn again when it opens,
+     so MenuPortal places it inside the window. */
+  const [, setZonesOpen] = React.useState(false);
 
   React.useEffect(() => {
     if (!open) return;
@@ -194,7 +249,7 @@ export function DuePopover({
       anchorEl={open ? anchorEl : null}
       className="due-popover"
       role="dialog"
-      ariaLabel={t("fieldDue")}
+      ariaLabel={label ?? t("fieldDue")}
     >
       <div
         className="due-popover-presets"
@@ -288,6 +343,54 @@ export function DuePopover({
           );
         })}
       </div>
+      {time ? (
+        <div
+          className="popover-time-row"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") onClose();
+          }}
+        >
+          <Clock size={14} strokeWidth={2} aria-hidden />
+          {time.value ? (
+            <>
+              <span className="popover-time-label">{t("dueTime")}</span>
+              <CalendarTimeField
+                value={time.value}
+                onChange={time.onChange}
+                label={t("dueTime")}
+              />
+              <button
+                type="button"
+                className="popover-time-clear"
+                title={t("removeDueTime")}
+                aria-label={t("removeDueTime")}
+                onClick={() => time.onChange(null)}
+              >
+                <X size={13} strokeWidth={2.5} aria-hidden />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="popover-time-add"
+              onClick={() => time.onChange(defaultDueTime(value, today))}
+            >
+              {t("addDueTime")}
+            </button>
+          )}
+        </div>
+      ) : null}
+      {time?.value ? (
+        <div className="popover-zone-row">
+          <DueTimeHere day={value ?? today} time={time.value} zone={time.zone} lang={lang} t={t} />
+          <TimeZoneSelect
+            value={time.zone ?? localTimeZone()}
+            onChange={time.onZoneChange}
+            onOpenChange={setZonesOpen}
+            lang={lang}
+          />
+        </div>
+      ) : null}
       {calendar ? (
         <label
           className="popover-check-row"
@@ -305,7 +408,7 @@ export function DuePopover({
           <span>{t("showOnCalendar")}</span>
         </label>
       ) : null}
-      {value ? (
+      {value && removable ? (
         <button
           type="button"
           className="popover-remove-row"

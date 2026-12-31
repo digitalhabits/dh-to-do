@@ -14,11 +14,12 @@ export function StepListMark({ m, step }: { m: TodoPageModel; step: TodoTask }) 
   const list = parent ? m.listOfTask(parent) : null;
   if (!list) return null;
   const iconId = resolveListIconId(list.emoji);
+  const label = m.t("listOfStep").replace("{name}", list.name);
   return (
     <span
       className={`task-list-origin is-static${iconId ? " has-icon" : " has-name"}`}
-      title={`List: ${list.name}`}
-      aria-label={`List: ${list.name}`}
+      title={label}
+      aria-label={label}
       role="img"
     >
       {iconId ? <ListIcon id={iconId} size={14} /> : <span className="task-list-origin-name">{list.name}</span>}

@@ -63,6 +63,7 @@ import {
   moveGoogleTask,
   patchGoogleTask,
 } from "./google-tasks";
+import { writeSettledTask } from "./sync-write";
 import { randomUUID } from "./uuid";
 
 type Row = Record<string, unknown>;
@@ -345,24 +346,10 @@ async function writeLinkedTask(
     const known = next.parentPulled ? sync.localIdOf.get(next.parentPulled) : null;
     if (!next.parentPulled || known) parentId = known ?? null;
   }
-  await todoDb().query(
-    `UPDATE todo_tasks SET text = $1, notes_html = $2, completed = $3,
-       completed_at = CASE WHEN $3 AND NOT completed THEN NOW()
-                           WHEN NOT $3 THEN NULL
-                           ELSE completed_at END,
-       due_on = $4, parent_task_id = $5,
-       updated_at = CASE WHEN $6 THEN $7 ELSE updated_at END
-     WHERE id = $8`,
-    [
-      next.text,
-      next.notesHtml || null,
-      next.done,
-      next.due,
-      parentId,
-      Boolean(next.stamp),
-      next.stamp ?? new Date().toISOString(),
-      row.id,
-    ]
+  await writeSettledTask(
+    row,
+    { text: next.text, notesHtml: next.notesHtml, done: next.done, due: next.due, parentId },
+    { stamp: next.stamp }
   );
   await saveLink(sync, row.id as string, row.google_id as string, next.base);
 }

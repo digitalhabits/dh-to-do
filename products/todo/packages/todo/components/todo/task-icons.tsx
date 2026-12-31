@@ -1,11 +1,11 @@
-import { Pencil } from "lucide-react";
+import { AlignLeft } from "lucide-react";
 
 /* SVGs copied verbatim from redd-do index.html / app.js. Shared by the
    board and the add-task row, which cannot import each other. */
 
-/** Notes: the pencil the add-task box's Notes chip has, the same everywhere. */
+/** Notes: lines of text, the same everywhere. A pencil read as "edit". */
 export function NotesIcon() {
-  return <Pencil size={16} strokeWidth={2} aria-hidden />;
+  return <AlignLeft size={16} strokeWidth={2} aria-hidden />;
 }
 
 export function ClockIcon({ size = 16 }: { size?: number }) {

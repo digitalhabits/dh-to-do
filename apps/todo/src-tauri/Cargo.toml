@@ -12,6 +12,11 @@ rust-version = "1.77.2"
 name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# The Windows installer that people download from us. It updates itself
+# (updates.rs). A store package is built without this.
+direct = ["dep:tauri-plugin-updater"]
+
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
 
@@ -47,9 +52,10 @@ tempfile = "3"
 # as Tauri's, so the window handle types match.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+tauri-plugin-updater = { version = "2.14.1", optional = true }
 
-# The AppImage updates itself (linux_update.rs). The stores update the
-# Mac and Windows apps.
+# The AppImage updates itself (updates.rs). The stores update the apps
+# that they installed.
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri-plugin-updater = "2.14.1"
 

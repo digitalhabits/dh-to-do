@@ -9,6 +9,7 @@
  *
  * Each shell puts `window.__TAURI__` (withGlobalTauri) into the page.
  */
+import { noteReminderPushed } from "./reminders-base";
 
 export type TauriInvoke = (
   command: string,
@@ -296,11 +297,15 @@ export async function setFocusPopoutHeight(height: number, maxWidth?: number): P
   }
 }
 
-/** Hide the focus panel (called from inside it). */
-export async function closeFocusPopout(): Promise<void> {
+/**
+ * Hide the focus panel (called from inside it). The app's main window comes
+ * to the front, unless `quiet`: then the reader is in another app. An older
+ * shell build does not know `quiet` and brings the window up.
+ */
+export async function closeFocusPopout(quiet = false): Promise<void> {
   const invoke = tauriInvoke();
   if (!invoke) throw new Error("Not running in the desktop app");
-  await invoke("close_focus_popout");
+  await invoke("close_focus_popout", { quiet });
 }
 
 /** Hand the running focus session to a fullscreen window (from the panel). */
@@ -406,6 +411,7 @@ export async function updateRemindersDue(
   dueOn: string | null
 ): Promise<void> {
   await remindersInvoke()("update_reminders_due", { taskId, dueOn });
+  noteReminderPushed(taskId, { dueOn: dueOn ?? "" });
 }
 
 export async function updateRemindersStatus(
@@ -413,6 +419,7 @@ export async function updateRemindersStatus(
   completed: boolean
 ): Promise<void> {
   await remindersInvoke()("update_reminders_status", { taskId, completed });
+  noteReminderPushed(taskId, { completed });
 }
 
 export async function updateRemindersTitle(
@@ -420,6 +427,39 @@ export async function updateRemindersTitle(
   title: string
 ): Promise<void> {
   await remindersInvoke()("update_reminders_title", { taskId, title });
+  noteReminderPushed(taskId, { name: title });
+}
+
+/**
+ * Put a reminder in another Reminders list. Answers its id, which can be a
+ * new one.
+ *
+ * The reminder itself moves, so its own notes and alarms stay. An app from
+ * before this command, and Reminders between two accounts, can refuse. Then
+ * the task gets a new reminder there, and the old one goes.
+ */
+export async function moveRemindersTask(
+  taskId: string,
+  listId: string,
+  task: { text: string; dueOn: string | null; completed: boolean }
+): Promise<string> {
+  try {
+    const moved = (await remindersInvoke()("move_reminders_task", {
+      taskId,
+      listId,
+    })) as { id?: string | null } | null;
+    if (moved?.id) return moved.id;
+  } catch {
+    // Below: a new one in its place.
+  }
+  const { id } = await createRemindersTask(listId, task.text, task.dueOn);
+  if (!id) throw new Error("Reminders did not take the task");
+  // The new id is answered whatever happens below. With the old one kept on
+  // the task, the next sync finds no reminder and deletes the task. The old
+  // reminder is often gone already, which is why it could not move.
+  if (task.completed) await updateRemindersStatus(id, true).catch(() => {});
+  await deleteRemindersTask(taskId).catch(() => {});
+  return id;
 }
 
 export async function deleteRemindersTask(taskId: string): Promise<void> {

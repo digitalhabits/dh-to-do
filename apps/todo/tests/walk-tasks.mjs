@@ -236,12 +236,10 @@ export async function walkTasks(page) {
 
   // A step's note keeps its pictures in the app's own store, linked list
   // or not: Basecamp has no notes on a step.
-  // A step with no note yet adds one from its ⋮ (design "20d").
-  const stepMore = $(".task-subtask-row[data-subtask-id] .task-subtask-more");
-  if (stepMore) click(stepMore);
-  const addNotes = await until(() => $$(".task-menu-item").find((b) => b.textContent.includes("Add notes")));
-  check("a step's ⋮ offers Add notes", Boolean(addNotes));
-  if (addNotes) click($$(".task-menu-item").find((b) => b.textContent.includes("Add notes")));
+  // A step's note opens from its own button, shown on hover.
+  const addNotes = $('.task-subtask-row[data-subtask-id] .task-subtask-quick button[title="Notes"]');
+  check("a step has a Notes button", Boolean(addNotes));
+  if (addNotes) click(addNotes);
   const stepNote = await noteEditor(".task-subtask-notes trix-editor");
   check("which opens the step's note", Boolean(stepNote));
   const stepGiven = stepNote ? dropPicture(stepNote, "can.png") : [];
@@ -274,13 +272,11 @@ export async function walkTasks(page) {
     await until(() => row("Oil the hinges")?.expected_duration_minutes === 90),
     brief("Oil the hinges")
   );
-  // A step with no time adds one from its ⋮; the picker is the task's own.
+  // A step takes a time from its own button; the picker is the task's own.
   const pickerBox = () => $(".duration-popover.is-pills .duration-popover-input");
-  click($(".task-subtask-row[data-subtask-id] .task-subtask-more"));
-  await until(() => $$(".task-menu-item").some((b) => b.textContent.includes("Add duration")));
-  click($$(".task-menu-item").find((b) => b.textContent.includes("Add duration")));
+  click($('.task-subtask-row[data-subtask-id] .task-subtask-quick button[title^="Estimated time"]'));
   const stepDur = await until(() => Boolean(pickerBox()));
-  check("a step's Add duration opens the duration picker", stepDur);
+  check("a step's time button opens the duration picker", stepDur);
   if (stepDur) {
     typeInto(pickerBox(), "7m");
     press(pickerBox(), "Enter");

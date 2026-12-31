@@ -165,7 +165,6 @@ export function ListIcon({
     const src = listPictureSrc(id);
     return src ? (
       // A small fixed-size picture the app made: no next/image needed.
-      // eslint-disable-next-line @next/next/no-img-element
       <img
         src={src}
         alt=""

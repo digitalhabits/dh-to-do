@@ -21,6 +21,7 @@
     "app:build": "tauri build",
     "app:build:mas": "node scripts/build-mas-package.cjs",
     "app:build:win-store": "powershell -ExecutionPolicy Bypass -File ./scripts/build-win-store.ps1",
+    "app:build:win-direct": "powershell -ExecutionPolicy Bypass -File ./scripts/build-win-direct.ps1",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -37,14 +38,14 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4",
-    "@types/node": "^20",
+    "@types/node": "^22",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.3.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^21.0.4",
     "sql.js": "^1.14.2",
-    "typescript": "^5.7.3",
+    "typescript": "^6.0.3",
     "vite": "^8.3.8"
   }
 }

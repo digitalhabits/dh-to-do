@@ -15,6 +15,9 @@ import { newClientId, nextStepPosition, optimisticTask } from "@/lib/todo/optimi
 import { notesHtmlIsEmpty } from "@/lib/todo/task-draft";
 import type { TodoState, TodoTask, TodoTaskPatch } from "@/lib/todo/types";
 
+/** The day of a step being written, and its time and zone if it has them. */
+export type StepDue = { dueOn: string; dueTime?: string | null; dueZone?: string | null };
+
 /**
  * A task's subtasks in the big card: grouped from the board's tasks,
  * added, their notes and durations, the row being written, and the drag
@@ -99,6 +102,8 @@ export function useSubtasks({
       notesHtml?: string | null;
       expectedDurationMinutes?: number | null;
       dueOn?: string | null;
+      dueTime?: string | null;
+      dueZone?: string | null;
     } = {}
   ): Promise<string | null> {
     const trimmed = text.trim();
@@ -106,7 +111,11 @@ export function useSubtasks({
     const id = newClientId();
     const siblings = subtasksByTask.get(parent.id) ?? [];
     const now = new Date().toISOString();
-    const optimistic = optimisticTask({
+    const timed: TodoTaskPatch | null =
+      extras.dueOn && extras.dueTime
+        ? { dueTime: extras.dueTime, ...(extras.dueZone ? { dueZone: extras.dueZone } : null) }
+        : null;
+    const optimistic = { ...optimisticTask({
       id,
       listId: parent.listId,
       createdBy: makerKeys[0] ?? null,
@@ -118,7 +127,7 @@ export function useSubtasks({
       position: nextStepPosition(siblings),
       parentTaskId: parent.id,
       createdAt: now,
-    });
+    }), ...timed };
     setState((s) => ({ ...s, tasks: [...s.tasks, optimistic] }));
     try {
       const json = await api("/api/todo/tasks", "POST", {
@@ -137,9 +146,11 @@ export function useSubtasks({
       if (saved?.id) {
         setState((s) => ({
           ...s,
-          tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...saved } : t)),
+          tasks: s.tasks.map((t) => (t.id === id ? { ...t, ...saved, ...timed } : t)),
         }));
       }
+      // A write of its own, as for a task: the create does not take a time.
+      if (timed) await mutateTask(id, timed);
       return saved?.id ?? id;
     } catch (err) {
       setState((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }));
@@ -166,7 +177,7 @@ export function useSubtasks({
   const [newSubtaskNotes, setNewSubtaskNotes] = React.useState("");
   const [newSubtaskNotesOpen, setNewSubtaskNotesOpen] = React.useState(false);
   const [newSubtaskDuration, setNewSubtaskDuration] = React.useState<number | null>(null);
-  const [newSubtaskDue, setNewSubtaskDue] = React.useState<string | null>(null);
+  const [newSubtaskDue, setNewSubtaskDue] = React.useState<StepDue | null>(null);
   const [newSubtaskDurEditing, setNewSubtaskDurEditing] = React.useState(false);
   const newSubtaskInputRef = React.useRef<HTMLInputElement | null>(null);
   /* Opened from a card's subtask button: the caret goes to "Add a subtask",
@@ -221,7 +232,7 @@ export function useSubtasks({
       assigneeIds: newSubtaskAssigneeIds,
       notesHtml: notesHtmlIsEmpty(newSubtaskNotes) ? null : newSubtaskNotes,
       expectedDurationMinutes: newSubtaskDuration,
-      dueOn: newSubtaskDue,
+      ...newSubtaskDue,
     });
     resetNewSubtask();
     newSubtaskInputRef.current?.focus();

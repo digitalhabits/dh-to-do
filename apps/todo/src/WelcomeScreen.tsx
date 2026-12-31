@@ -95,13 +95,6 @@ export function WelcomeScreen({ alwaysShow = false }: { alwaysShow?: boolean }) 
     return () => mq.removeEventListener("change", onChange);
   }, [open]);
 
-  React.useEffect(() => {
-    if (!open) return;
-    // Lifts the board's footer above the screen (welcome-screen.css).
-    document.documentElement.classList.add("todo-welcome-open");
-    return () => document.documentElement.classList.remove("todo-welcome-open");
-  }, [open]);
-
   if (!open) return null;
   const t = COPY[prefs.lang];
 

@@ -67,6 +67,8 @@ async function makeSubtaskOf(m: TodoPageModel, task: TodoTask, parent: TodoTask,
     notesHtml: task.notesHtml ?? null,
     expectedDurationMinutes: task.expectedDurationMinutes ?? null,
     dueOn: task.dueOn ?? null,
+    dueTime: task.dueTime ?? null,
+    dueZone: task.dueZone ?? null,
   });
   // Only once the step is made: a failed add keeps the task.
   if (!id) return;

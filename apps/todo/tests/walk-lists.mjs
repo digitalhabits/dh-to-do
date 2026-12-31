@@ -87,15 +87,24 @@ export async function walkLists(page) {
     "My tasks counts them",
     scopeBtn(t("myTasks"))?.querySelector(".board-people-scope-count")?.textContent === "2"
   );
-  // A task added under My tasks has nobody on it; the reader made it, so it
-  // shows at once.
+  // A task added under My tasks is the reader's: the add-task box starts
+  // with the reader on it. It shows at once.
   const holdMine = holdWrites(/^\s*INSERT INTO todo_tasks/i, 600);
   const mineComposer = $("input.task-composer-input");
   typeInto(mineComposer, "Oil the hinges");
   press(mineComposer, "Enter");
   check("a task added under My tasks shows before the server answers", await until(() => shown("Oil the hinges"), 300));
   holdMine();
-  await until(() => board.query("SELECT id FROM todo_tasks WHERE text = ?", ["Oil the hinges"]).length === 1);
+  check(
+    "and is saved with the reader on it",
+    await until(
+      () =>
+        board.query(
+          "SELECT a.person_id FROM todo_task_assignees a JOIN todo_tasks t ON t.id = a.task_id WHERE t.text = ?",
+          ["Oil the hinges"]
+        )[0]?.person_id === ada.id
+    )
+  );
   await settle();
   click(scopeBtn(t("filterEveryone")));
   check("Everyone shows every task", await until(() => shown("Wipe the hob") && shown("Descale the kettle")));

@@ -199,3 +199,20 @@ html:has(.todo-shell[data-theme="dark"]) .dh-window-controls {
 .todo-shell .store-review-leave-link:hover { border-color: var(--accent-hover); background: var(--accent-hover); color: #fff; }
 .todo-shell .store-review-no-thanks { padding: 4px 0; font-size: 0.875rem; font-weight: 500; }
 .todo-shell .store-review-no-thanks:hover { color: var(--text-secondary); }
+
+/* The notice of a new version (update-notice.tsx) is the same card. */
+.todo-shell .update-notice .store-review-leave-link { cursor: pointer; font-family: inherit; }
+.todo-shell .update-notice button:disabled { cursor: default; opacity: 0.6; }
+.todo-shell .update-notice-news {
+  max-height: min(320px, 45vh);
+  overflow-y: auto;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.todo-shell .update-notice-news > :first-child { margin-top: 0; }
+.todo-shell .update-notice-news h3 { margin: 12px 0 4px; font: inherit; font-weight: 600; color: var(--text-primary); }
+.todo-shell .update-notice-news p { margin: 0 0 8px; }
+.todo-shell .update-notice-news ul { margin: 0; padding-left: 18px; }
+.todo-shell .update-notice-news li { margin: 4px 0; }
+.todo-shell .update-notice-news a { display: inline-block; margin-top: 10px; color: var(--accent-primary); }

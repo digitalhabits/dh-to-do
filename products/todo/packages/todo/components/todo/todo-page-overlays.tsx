@@ -13,6 +13,7 @@
 import type { DeletedListTask, DeletedTodoList } from "@/lib/todo/store";
 import { Trash2 } from "lucide-react";
 
+import { CloseOnEscape } from "@/components/todo/CloseOnEscape";
 import { ListAppearancePicker } from "@/components/todo/ListAppearancePicker";
 import { TodayFocusSession } from "@/components/todo/TodayFocusSession";
 import { TodoPeopleEditor } from "@/components/todo/TodoPeopleEditor";
@@ -119,6 +120,7 @@ export function renderListDialog(m: TodoPageModel) {
           if (e.target === e.currentTarget && !importingGroup) setListModal(null);
         }}
       >
+        <CloseOnEscape onEscape={() => !importingGroup && setListModal(null)} />
         <div className="modal-content">
           {remove ? (
             <button
@@ -154,7 +156,6 @@ export function renderListDialog(m: TodoPageModel) {
             onChange={(e) => setModalName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") void submitListModal();
-              if (e.key === "Escape" && !importingGroup) setListModal(null);
             }}
           />
           {listModal.kind === "list" ? (
@@ -238,7 +239,7 @@ export function renderListDialog(m: TodoPageModel) {
                   <TodoSelect
                     aria-label="Basecamp List"
                     value={modalBcListId}
-                    placeholder="Select a list..."
+                    placeholder={t("selectList")}
                     options={bcTodolists.map((l) => ({
                       value: l.id,
                       label: l.name,
@@ -255,7 +256,7 @@ export function renderListDialog(m: TodoPageModel) {
               <TodoSelect
                 aria-label={t("appleReminders")}
                 value={modalRemindersListId}
-                placeholder="Select a list..."
+                placeholder={t("selectList")}
                 options={remindersLists.map((l) => ({
                   value: l.id,
                   label: l.groupName ? `${l.groupName} — ${l.name}` : l.name,
@@ -400,13 +401,18 @@ export function renderConfirmDialog(m: TodoPageModel) {
           if (e.target === e.currentTarget) setConfirmModal(null);
         }}
       >
+        <CloseOnEscape onEscape={() => setConfirmModal(null)} />
         <div className="modal-content">
           <h3>{confirmModal.title}</h3>
           <p className="settings-desc" style={{ marginBottom: 20, lineHeight: 1.5 }}>
             {confirmModal.message}
           </p>
           <div className="modal-buttons">
-            <button className="modal-btn cancel-btn" onClick={() => setConfirmModal(null)}>
+            <button
+              autoFocus
+              className="modal-btn cancel-btn"
+              onClick={() => setConfirmModal(null)}
+            >
               {t("cancel")}
             </button>
             <button
@@ -483,6 +489,7 @@ export function renderSettings(m: TodoPageModel) {
         onGroupsEnabledChange={handleGroupsEnabledChange}
         planEnabled={planEnabled}
         onPlanEnabledChange={changePlanEnabled}
+        calendarOnly={m.calendarOnly}
         loadDeletedLists={async () =>
           ((await m.api("/api/todo/lists/deleted", "GET")) as { lists: DeletedTodoList[] }).lists
         }

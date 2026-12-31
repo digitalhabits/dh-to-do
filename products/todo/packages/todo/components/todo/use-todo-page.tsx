@@ -106,6 +106,7 @@ import { settingsActions } from "@/components/todo/settings-actions";
 import { useViewTasks } from "@/components/todo/use-view-tasks";
 import { useLockedState } from "@/components/todo/use-locked-state";
 import type { TodoBoardExtension } from "@/lib/todo/board-extension";
+import { nextFocusInSession } from "@/lib/todo/session-queue";
 export type { TodoPageSnapshot } from "@/components/todo/use-board-reads";
 
 export type TodoPageProps = {
@@ -456,10 +457,10 @@ export function useTodoPage({
 
   // Floating always-on-top focus windows — desktop shell only.
   /**
-   * The focus window's tick, applied here: see tickFromFocus. It is seen
-   * in the lists, not on the Calendar, so the board goes back to them first
-   * and ticks once their rows are drawn. The Calendar tab stays (setView
-   * does nothing there).
+   * The focus window's tick: see tickFromFocus. It is seen in the lists, so the
+   * board goes back to them first and ticks once their rows are drawn (setView
+   * does nothing on the Calendar tab). In the Today session, the focus window
+   * then goes on to the session's next task.
    */
   function completeFromFocus(taskId: string, timeSpentSeconds?: number) {
     if (view === "plan" && !calendarOnly && tasksRef.current.some((t) => t.id === taskId && !t.completed)) {
@@ -467,7 +468,9 @@ export function useTodoPage({
       window.setTimeout(() => completeFromFocusRef.current(taskId, timeSpentSeconds), 50);
       return;
     }
+    const next = nextFocusInSession(sessionIds, boardColumns.today, state.tasks, taskId, activeFocusTaskIds);
     tickFromFocus(tasksRef.current, taskId, timeSpentSeconds, completeTaskWithFlight);
+    if (next) void whenFocusEnds(taskId).then(() => toggleTaskFocusPopout(next));
   }
   const {
     nativeShell,
@@ -503,23 +506,7 @@ export function useTodoPage({
   const boardScopeRef = React.useRef<TodoTask[]>([]);
 
   // Latest-value mirrors for window-level event handlers.
-  const liveRef = React.useRef({
-    view,
-    searchRevealed,
-    searchQuery,
-    assigneeFilterIds,
-    taskPreviewIds,
-    listPreviewIds,
-    groupPreviewIds,
-    personPreviewIds,
-    state,
-    currentListId,
-    currentGroupId,
-    groupsEnabled,
-    somedayEnabled,
-    modalOpen: false,
-  });
-  liveRef.current = {
+  const live = {
     view,
     searchRevealed,
     searchQuery,
@@ -543,6 +530,10 @@ export function useTodoPage({
         peopleEditorOpen
     ),
   };
+  const liveRef = React.useRef(live);
+  React.useInsertionEffect(() => {
+    liveRef.current = live;
+  });
 
   // Preferences (persisted like redd-do's theme/language/zoom, planner-scoped keys)
   const { lang, setLang, theme, setTheme, zoom, setZoom, systemDark } = useSavedPrefs({
@@ -585,7 +576,6 @@ export function useTodoPage({
       beside: kanbanEnabled && view === "lists" ? "board" : "list",
     });
 
-
   const t = React.useMemo(() => makeT(lang), [lang]);
   const effectiveDark = colorMode ? colorMode === "dark" : theme === "dark" || (theme === "system" && systemDark);
 
@@ -618,7 +608,7 @@ export function useTodoPage({
 
   useCardMenusClose(cardMenus);
 
-  const { toggleTaskFocusPopout } = useFocusChannel({
+  const { toggleTaskFocusPopout, whenFocusEnds } = useFocusChannel({
     nativeShell,
     refresh,
     setState,
@@ -710,9 +700,11 @@ export function useTodoPage({
   /** Named list for creates; All-tab creates stay local (no list). */
   const addTargetList = activeList;
 
-  listsRef.current = lists;
-  tasksRef.current = state.tasks;
-  remindersConnectedRef.current = remindersConnected;
+  React.useInsertionEffect(() => {
+    listsRef.current = lists;
+    tasksRef.current = state.tasks;
+    remindersConnectedRef.current = remindersConnected;
+  });
 
   // All is virtual and only exists with 2+ lists. With one list, select it.
   React.useEffect(() => {
@@ -875,7 +867,9 @@ export function useTodoPage({
       sortColumnTasks(columnSorts[column], byColumn[column], state.people, false)
     );
   }, [openTasksSorted, todaySteps, somedayEnabled, columnSorts, state.people]);
-  boardScopeRef.current = dragScope;
+  React.useInsertionEffect(() => {
+    boardScopeRef.current = dragScope;
+  });
 
   const boardColumns = React.useMemo(() => {
     const cols = emptyBoardColumns<TodoTask>();
@@ -999,7 +993,6 @@ export function useTodoPage({
     return t("boardToday");
   }
 
-
   const { startColumnDrag } = useColumnDrag({
     boardStacked,
     columnOrder,
@@ -1009,7 +1002,7 @@ export function useTodoPage({
   });
 
   const {
-    mutateTask,
+    mutateTask, mutateTaskUndoable,
     startTodaySession,
     uncompleteSessionTask,
     skipSessionTask,
@@ -1126,14 +1119,13 @@ export function useTodoPage({
 
   /** Where this task's note sends a picture: see uploaderForTaskOn. */
   function uploaderForTask(task: TodoTask): UploadImage {
-    return uploaderForTaskOn(task, listsRef.current);
+    return uploaderForTaskOn(task, lists);
   }
 
   /** Where a note on this list sends a picture: see uploaderForListOn. */
   function uploaderForList(listId: string | null): UploadImage {
-    return uploaderForListOn(listId, listsRef.current);
+    return uploaderForListOn(listId, lists);
   }
-
 
   // The shared editor saves on leaving or switching tasks and guards uploads.
   const { toggleNotes, saveNotes, openTaskOverlay } = useNotesCard({
@@ -1161,15 +1153,14 @@ export function useTodoPage({
   const calendarCardActions = useCalendarCard({
     calendarCardState,
     state,
-    zoom,
     duePopoverTaskId,
     openMenuTaskId,
     openListPickerTaskId,
     openAssignTaskId,
     editingTaskId,
     openNotesTaskId,
+    removeTask,
   });
-
 
   const {
     subtasksByTask,
@@ -1421,7 +1412,7 @@ export function useTodoPage({
     onRailActivate,
     boardColumnLabel,
     startColumnDrag,
-    mutateTask, todaySteps,
+    mutateTask, mutateTaskUndoable, todaySteps,
     startTodaySession: startTodaySessionFromBoard,
     uncompleteSessionTask,
     skipSessionTask,
@@ -1432,7 +1423,7 @@ export function useTodoPage({
     toggleTaskCompleted,
     completeTaskWithFlight,
     addTask,
-    removeTask,
+    removeTask, recreateTask,
     clearDone,
     openCreateListModal,
     openRenameListModal,

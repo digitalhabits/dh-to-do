@@ -15,15 +15,9 @@
   background: var(--app-bg-solid);
 }
 
-/* More room below than above, so the content sits a little high, and clear of
-   the footer. */
+/* More room below than above, so the content sits a little high. */
 .todo-shell.todo-welcome #eula-onboarding .eula-onboarding-scroll {
   padding: 8px 24px calc(8vh + 40px);
-}
-
-/* The "Made with" footer stays in view above the screen. */
-html.todo-welcome-open .todo-shell .footer {
-  z-index: 100001;
 }
 
 .todo-shell #eula-onboarding .eula-onboarding-inner {

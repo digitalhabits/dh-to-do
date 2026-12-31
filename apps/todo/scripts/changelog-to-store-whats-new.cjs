@@ -289,4 +289,17 @@ function main() {
   }
 }
 
-main();
+/**
+ * The changes alone, for the updater's notice in the app: the intro, and each
+ * section with its bullets. No greeting and no sign-off.
+ */
+function changesFor(changelog, version, platform) {
+  const lines = extractSection(changelog, version);
+  return [extractUpdateIntro(lines), formatSectionBlocks(collectStoreSections(lines, platform))]
+    .flat()
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+module.exports = { changesFor };
+if (require.main === module) main();
