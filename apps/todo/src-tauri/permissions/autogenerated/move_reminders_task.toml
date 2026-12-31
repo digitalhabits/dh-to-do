@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-move-reminders-task"
+description = "Enables the move_reminders_task command without any pre-configured scope."
+commands.allow = ["move_reminders_task"]
+
+[[permission]]
+identifier = "deny-move-reminders-task"
+description = "Denies the move_reminders_task command without any pre-configured scope."
+commands.deny = ["move_reminders_task"]

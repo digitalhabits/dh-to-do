@@ -28,6 +28,8 @@ import type { makeT, TodoLang } from "@/lib/todo/i18n";
 import { NotesChip } from "@/components/todo/notes-chip";
 import { useSessionWindowFit } from "@/components/todo/session-window-fit";
 import { formatDurationShort } from "@/lib/todo/duration";
+import { withDueTime } from "@/lib/todo/due-time";
+import { dueHere } from "@/lib/todo/due-zone";
 import { daysUntilDue, formatDueOnShort } from "@/lib/todo/task-draft";
 import type { TodoPerson, TodoTask } from "@/lib/todo/types";
 
@@ -282,19 +284,29 @@ export function TodayFocusSession({
   const allDone = tasks.length > 0 && open.length === 0;
 
   const handlersRef = React.useRef(handlers);
-  handlersRef.current = handlers;
+  React.useInsertionEffect(() => {
+    handlersRef.current = handlers;
+  });
   /** The queue as it stands, for a drag that starts before the next render. */
   const openRef = React.useRef(openInOrder);
-  openRef.current = openInOrder;
+  React.useInsertionEffect(() => {
+    openRef.current = openInOrder;
+  });
   const runningId = React.useRef<string | null>(null);
-  runningId.current = openInOrder[0]?.id ?? null;
+  React.useInsertionEffect(() => {
+    runningId.current = openInOrder[0]?.id ?? null;
+  });
 
   // The running task's own base, so a task picked up twice adds up.
   const baseRef = React.useRef({ taskId: running?.id ?? "", spent: 0 });
   const startRef = React.useRef(sessionStart);
-  startRef.current = sessionStart;
+  React.useInsertionEffect(() => {
+    startRef.current = sessionStart;
+  });
   const pausedAtRef = React.useRef(pausedAt);
-  pausedAtRef.current = pausedAt;
+  React.useInsertionEffect(() => {
+    pausedAtRef.current = pausedAt;
+  });
 
   /** Time on this task's clock. A stopped clock reads what it stopped at. */
   const elapsedMs = React.useCallback(
@@ -629,7 +641,7 @@ export function TodayFocusSession({
               {runningChrome?.metaRow}
               {/* Its note, opened from Notes in the row above: above the
                   steps, next to what opened it. */}
-              {handlersRef.current.renderNotes(running)}
+              {handlers.renderNotes(running)}
               <SessionSubtasks
                 subtasks={subtasksOf(running.id)}
                 t={t}
@@ -637,8 +649,8 @@ export function TodayFocusSession({
                 showDone={showDoneSubtasks}
                 onShowDone={setShowDoneSubtasks}
                 onToggle={(subtask) => handlersRef.current.onToggleSubtask(subtask)}
-                focus={handlersRef.current.subtaskFocus}
-                peopleOf={handlersRef.current.peopleOf}
+                focus={handlers.subtaskFocus}
+                peopleOf={handlers.peopleOf}
                 onToggleNotes={(subtask) => handlersRef.current.onToggleNotes(subtask)}
                 renderNotes={(subtask) => handlersRef.current.renderNotes(subtask)}
                 isNotesOpen={(subtask) => handlersRef.current.isNotesOpen(subtask)}
@@ -762,7 +774,7 @@ export function TodayFocusSession({
                 </div>
                 {chrome.metaRow}
               </div>
-              {handlersRef.current.renderNotes(task)}
+              {handlers.renderNotes(task)}
             </React.Fragment>
             );
           })}
@@ -896,11 +908,14 @@ function SessionSubtasks({
               {subtask.dueOn ? (
                 <span
                   className={`task-subtask-meta-item task-subtask-due${
-                    (daysUntilDue(subtask.dueOn) ?? 2) <= 1 ? " is-soon" : ""
+                    (daysUntilDue(dueHere(subtask).dueOn as string) ?? 2) <= 1 ? " is-soon" : ""
                   }`}
                 >
                   <Calendar size={13} strokeWidth={2} aria-hidden />
-                  {formatDueOnShort(subtask.dueOn, lang, t)}
+                  {withDueTime(
+                    formatDueOnShort(dueHere(subtask).dueOn as string, lang, t),
+                    dueHere(subtask).dueTime
+                  )}
                 </span>
               ) : null}
               {subtask.expectedDurationMinutes != null ? (
@@ -932,8 +947,8 @@ function SessionSubtasks({
               <button
                 type="button"
                 className={`task-subtask-action task-subtask-focus${focus.isActive(subtask) ? " is-focusing" : ""}`}
-                title={focus.isActive(subtask) ? "Exit focus mode" : "Focus on this task"}
-                aria-label={focus.isActive(subtask) ? "Exit focus mode" : "Focus on this task"}
+                title={t(focus.isActive(subtask) ? "exitFocusMode" : "focusOnTask")}
+                aria-label={t(focus.isActive(subtask) ? "exitFocusMode" : "focusOnTask")}
                 onClick={() => focus.toggle(subtask)}
               >
                 <FocusIcon />

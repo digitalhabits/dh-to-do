@@ -47,6 +47,9 @@
     --plan-container-bg: transparent;
     --plan-panel-bg: rgba(255, 255, 255, 0.04);
     --plan-panel-bg-soft: rgba(255, 255, 255, 0.02);
+    /* The weekend, a step lighter than a weekday (--plan-panel-bg), as in
+       Apple Calendar. It was the same 4% white, so it did not show. */
+    --plan-weekend-fill: rgba(255, 255, 255, 0.08);
     --plan-text-primary: #e6e2d8;
     --plan-text-secondary: #f5f0e8;
     --plan-text-muted: #9aa3b0;
@@ -81,7 +84,7 @@
     justify-content: flex-start;
     align-items: center;
     flex-wrap: wrap;
-    padding: 12px 24px;
+    padding: 12px 12px;
     background: transparent;
     -webkit-app-region: drag;
     gap: 12px 16px;
@@ -314,7 +317,9 @@
 }
 
 #plan-mode .plan-week-grid--carousel .plan-week-day-column {
-    transform: translateX(calc((-100% - 12px) * var(--week-buffer, 1)));
+    /* --week-day-step: setWeekDayStep in plan.js. Not "-100% - 12px" of the
+       day: WebKit rounds that 100% to a whole pixel. */
+    transform: translateX(calc(var(--week-day-step, calc(100% + 12px)) * -1 * var(--week-buffer, 1)));
     will-change: translate;
 }
 
@@ -370,6 +375,91 @@
 
 #plan-mode .plan-bar-search-input.hidden {
     display: none;
+}
+
+/* The events the search found, under its box (calendar-search.js). */
+#plan-mode .plan-search-list {
+    position: fixed;
+    z-index: 1200;
+    width: min(400px, 80vw);
+    max-height: min(520px, 70vh);
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 6px;
+    border: 1px solid var(--plan-border-color);
+    border-radius: 12px;
+    background: var(--plan-bg-elevated, #ffffff);
+    color: var(--plan-text-primary);
+    box-shadow: 0 12px 32px rgba(20, 40, 50, 0.18);
+    -webkit-app-region: no-drag;
+}
+
+#plan-mode.plan-theme-dark .plan-search-list,
+.plan-theme-dark #plan-mode .plan-search-list,
+#plan-mode .plan-theme-dark .plan-search-list {
+    background: #1f2d3b;
+}
+
+#plan-mode .plan-search-part {
+    padding: 8px 8px 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--plan-text-secondary);
+}
+
+#plan-mode .plan-search-row {
+    display: flex;
+    align-items: stretch;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+#plan-mode .plan-search-row.is-active {
+    background: var(--plan-hover-bg, rgba(42, 157, 143, 0.12));
+}
+
+#plan-mode .plan-search-day {
+    flex: 0 0 92px;
+    font-size: 13px;
+    line-height: 18px;
+    color: var(--plan-text-secondary);
+}
+
+#plan-mode .plan-search-words {
+    min-width: 0;
+    padding-left: 10px;
+    border-left: 3px solid var(--cal);
+}
+
+#plan-mode .plan-search-title,
+#plan-mode .plan-search-when {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 18px;
+}
+
+#plan-mode .plan-search-title {
+    font-size: 14px;
+    font-weight: 500;
+}
+
+#plan-mode .plan-search-when,
+#plan-mode .plan-search-note {
+    font-size: 12px;
+    color: var(--plan-text-secondary);
+}
+
+#plan-mode .plan-search-note {
+    padding: 8px;
 }
 
 /* Sync with no calendars, and Add once there is one (see renderCalendarToggles). */
@@ -681,8 +771,8 @@
 }
 
 #plan-mode.plan-theme-dark .plan-week-day-column.weekend {
-    background: rgba(255, 255, 255, 0.04);
-    --plan-week-head-fill: rgba(255, 255, 255, 0.04);
+    background: var(--plan-weekend-fill);
+    --plan-week-head-fill: var(--plan-weekend-fill);
 }
 
 #plan-mode .plan-week-day-column.weekend .plan-week-day-name {
@@ -790,14 +880,22 @@
    drawWeekGoalBridges in plan.js. */
 #plan-mode .plan-week-goal-bridge {
     position: absolute;
-    z-index: 3;
     pointer-events: none;
+}
+
+/* The pieces are on a layer of their own over the whole grid. It sticks
+   at the top as the goals' row does, so a piece stays level with its bar
+   however fast the hours scroll. */
+#plan-mode .plan-week-bridge-layer {
+    z-index: 3;
 }
 
 /* The week scrolls sideways by moving every day card. The pieces in the
    gaps move with them, by the same step. See the carousel rules above. */
-#plan-mode .plan-week-grid--carousel .plan-week-goal-bridge {
+#plan-mode .plan-week-grid--carousel .plan-week-bridge-layer {
+    width: calc(100% + var(--week-day-step, 0px) * 2 * var(--week-buffer, 1));
     transform: translateX(calc(var(--week-day-step, 0px) * -1 * var(--week-buffer, 1)));
+    will-change: translate;
 }
 
 #plan-mode .plan-week-goal-pill--span-first {
@@ -914,9 +1012,9 @@
     display: flex;
 }
 
-#plan-mode .plan-week-allday-row.weekend {
-    background: rgba(30, 45, 62, 0.03);
-}
+/* A weekend day's row has its fill from --plan-week-card-fill, further
+   down, over the page's colour. A see-through fill here won over that one
+   and let the lines of the hours show through the row as they went under. */
 
 #plan-mode .plan-week-allday-item {
     display: inline-flex;
@@ -1488,13 +1586,34 @@
 }
 
 /* The days that a line is drawn across, in the rows over the hours. */
-#plan-mode .plan-week-allday-row.plan-week-allday-row--drawing {
-    background: rgba(42, 157, 143, 0.16);
-}
-
 #plan-mode .plan-week-block-title {
     font-weight: 600;
     overflow-wrap: anywhere;
+}
+
+/* Whole lines only, as many as fit its time. The line height, and the padding
+   with the border, are WEEK_BLOCK_LINE and WEEK_BLOCK_CHROME in plan.js. */
+#plan-mode .plan-week-block:not(.plan-week-block--note, .plan-week-block--writing) .plan-week-block-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    line-height: 14px;
+    overflow: hidden;
+}
+
+#plan-mode .plan-week-block:not(.plan-week-block--note, .plan-week-block--writing) .plan-week-block-title--one-line {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+#plan-mode .plan-week-block.plan-week-block--short {
+    padding-top: 0;
+    padding-bottom: 0;
+    border-radius: 5px;
+}
+
+#plan-mode .plan-week-block--short .plan-week-block-title {
+    font-size: 10.5px;
 }
 
 #plan-mode .plan-week-block-time {
@@ -1519,6 +1638,18 @@
     bottom: 0;
 }
 
+/* The ends of an event. Thin, so a short event can still be taken in its
+   middle; over the event's words. */
+#plan-mode .plan-week-event-handle {
+    height: 5px;
+    z-index: 1;
+}
+
+#plan-mode .plan-week-event.is-resizing {
+    z-index: 3;
+    cursor: ns-resize;
+}
+
 /* Where a dragged goal or task will land. */
 #plan-mode .plan-week-block--ghost {
     z-index: 2;
@@ -1532,6 +1663,11 @@
 
 #plan-mode .plan-week-block--source-hidden {
     opacity: 0.35;
+}
+
+/* A Google event the reader can drag to another time (plan.js movableEvent). */
+#plan-mode .plan-week-event--movable {
+    touch-action: none;
 }
 
 /* A task in the all-day row can be taken to a time. Its name starts at the
@@ -1578,6 +1714,19 @@
 #plan-mode.plan-theme-dark .plan-week-event.calendar-event {
     background: color-mix(in srgb, var(--cal, #4a90e2) 30%, #1b232b);
     border-color: color-mix(in srgb, var(--cal, #4a90e2) 55%, transparent);
+}
+
+/* An event over midnight: straight where it goes on to another day. */
+#plan-mode .plan-week-event.continues-before,
+#plan-mode .plan-week-event-draft.continues-before {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+}
+
+#plan-mode .plan-week-event.continues-after,
+#plan-mode .plan-week-event-draft.continues-after {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
 }
 
 /* The name, then the time if a line is left (see createWeekTimedEvent).
@@ -1727,7 +1876,7 @@
 }
 
 #plan-mode.plan-theme-dark .plan-day-row.weekend {
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--plan-weekend-fill);
 }
 
 #plan-mode .plan-day-row.weekend .plan-day-name {
@@ -1814,6 +1963,11 @@
 #plan-mode .plan-note-text.freeform.calendar-event {
     z-index: 5;
     /* Calendar events below user notes */
+}
+
+#plan-mode .plan-note-area > .plan-note-text.freeform.calendar-event {
+    top: 50%;
+    transform: translateY(-50%);
 }
 
 #plan-mode .plan-note-text.holiday {
@@ -2423,6 +2577,57 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     border-color: rgba(255, 255, 255, 0.15);
 }
 
+/* The + menu: New Event and New Task side by side, an icon in a disc over
+   each name, as Apple's Calendar has them. */
+#plan-mode .plan-toolbar-menu--add {
+    display: flex;
+    gap: 6px;
+    min-width: 0;
+    padding: 8px;
+}
+
+#plan-mode .plan-add-choice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 112px;
+    padding: 12px 8px 10px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--plan-text-primary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#plan-mode .plan-add-choice:hover,
+#plan-mode .plan-add-choice:focus-visible {
+    background: rgba(30, 45, 62, 0.06);
+    outline: none;
+}
+
+#plan-mode.plan-theme-dark .plan-add-choice:hover,
+#plan-mode.plan-theme-dark .plan-add-choice:focus-visible {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+#plan-mode .plan-add-choice-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: rgba(30, 45, 62, 0.07);
+}
+
+#plan-mode.plan-theme-dark .plan-add-choice-icon {
+    background: rgba(255, 255, 255, 0.1);
+}
+
 #plan-mode .plan-toolbar-menu-head {
     display: flex;
     align-items: baseline;
@@ -2437,7 +2642,8 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     font-weight: 600;
 }
 
-#plan-mode .plan-toolbar-menu button {
+#plan-mode .plan-toolbar-menu button,
+#plan-mode .plan-calendar-roadmap-section button {
     font: inherit;
     border: 0;
     background: none;
@@ -2601,15 +2807,9 @@ body.dark-mode #plan-mode .plan-modal-dialog {
         height: 28px;
     }
 
-    /* Break the sync-nav container so its children (toggles + buttons)
-       participate directly in the title-bar flex layout */
     #plan-mode .plan-calendar-sync-nav {
-        display: contents;
-    }
-
-    /* The add button stays on row 1 beside the dates. */
-    #plan-mode .plan-calendar-add-btn {
-        order: 0;
+        flex: 1 1 auto;
+        justify-content: flex-end;
     }
 
     #plan-mode .plan-calendar-container {
@@ -2791,16 +2991,41 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     border-radius: 8px;
 }
 
-/* Calendar Event Styles (synced events are read-only) */
+/* Calendar Event Styles */
 #plan-mode .plan-note-text.calendar-event {
     /* The size and weight of an application deadline, so the two read as one kind. */
     font-size: 12px;
     font-weight: 600;
     color: var(--plan-event-color);
     opacity: 0.9;
-    cursor: default;
+    cursor: pointer;
     top: 0;
     /* Adjust vertical position */
+}
+
+/* A long name ends in "…" at the end of the day, not in the middle of a letter. */
+#plan-mode .plan-note-area > .plan-note-text.calendar-event {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The name of an event over several days, where placeMonthBarNames put it. */
+#plan-mode .plan-line-label.is-placed {
+    padding: 0;
+    transform: translateY(-50%) !important;
+    line-height: 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap !important;
+}
+
+#plan-mode .plan-line-label.is-placed.has-two-lines {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal !important;
 }
 
 
@@ -2967,16 +3192,23 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14);
 }
 
-#plan-mode .plan-calendar-search-row {
+/* With the menu's own class in front: the rule for the labels of the
+   Calendars panel (.plan-calendar-popover-body label) is stronger than a
+   class alone. It made this row a block, so the box was under the icon. */
+#plan-mode .plan-calendar-menu .plan-calendar-search-row {
     display: flex;
     align-items: center;
     gap: 8px;
+    margin: 0;
     padding: 9px 12px;
     border-bottom: 1px solid var(--plan-border-color);
     color: var(--plan-text-muted);
     position: sticky;
     top: 0;
-    background: var(--plan-panel-bg);
+    z-index: 1;
+    /* Solid, as the menu: the panel colour is a film in the dark, and the
+       list showed through the row as it went under. */
+    background: var(--plan-modal-bg);
 }
 
 #plan-mode .plan-calendar-search {
@@ -3390,7 +3622,7 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 
 #plan-mode .plan-week-day-column .plan-week-day-header {
     border-bottom: 0;
-    padding-bottom: 6px;
+    padding-bottom: 4px;
 }
 
 #plan-mode .plan-week-day-goals {
@@ -3512,6 +3744,16 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 #plan-mode .plan-goal-person-dots .plan-goal-person-dot + .plan-goal-person-dot {
     margin-left: -6px;
     box-shadow: 0 0 0 1.5px var(--plan-panel-bg-soft);
+}
+
+/* Dark: a thin light edge, so a person whose colour is dark (navy, the
+   default) is still a round face and not a gap. */
+#plan-mode.plan-theme-dark .plan-goal-person-dot {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+#plan-mode.plan-theme-dark .plan-goal-person-dots .plan-goal-person-dot + .plan-goal-person-dot {
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22), 0 0 0 1.5px var(--plan-panel-bg-soft);
 }
 
 #plan-mode .plan-goal-person-dot--more {
@@ -3808,6 +4050,7 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 #plan-mode .plan-roadmap-band.is-tool { --band: #0d9488; --band-bg: #e7f6f2; --band-text: #115e59; }
 #plan-mode .plan-roadmap-band.is-research { --band: #3b82f6; --band-bg: #e8f1fb; --band-text: #1e3a8a; }
 #plan-mode .plan-roadmap-band.is-grant { --band: #d97706; --band-bg: #fbf3dd; --band-text: #78350f; }
+#plan-mode .plan-roadmap-band.is-profile { --band: #8b5cf6; --band-bg: #f3ecfa; --band-text: #5b21b6; }
 
 #plan-mode .plan-roadmap-band-label {
     position: absolute;
@@ -3919,12 +4162,8 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 }
 
 #plan-mode .plan-week-roadmap-layer {
-    position: absolute;
-    inset: 0;
     z-index: 5;
     pointer-events: none;
-    /* Cut where the stuck heads cover the grid: updateWeekHeadCover. */
-    clip-path: inset(var(--week-head-cover, 0px) 0 0 0);
 }
 
 /* With the days scrolling sideways, the layer moves as they do. Its box
@@ -3932,7 +4171,7 @@ body.dark-mode #plan-mode .plan-modal-dialog {
    box before the move, so a box only as wide as the grid cut each bar
    short by the days at the left (a full week's bar ended on Thursday). */
 #plan-mode .plan-week-grid--carousel .plan-week-roadmap-layer {
-    right: calc(var(--week-step, 0px) * -2 * var(--week-buffer, 1));
+    width: calc(100% + var(--week-step, 0px) * 2 * var(--week-buffer, 1));
     transform: translateX(calc(var(--week-step, 0px) * -1 * var(--week-buffer, 1)));
     will-change: translate;
 }
@@ -3987,6 +4226,7 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 #plan-mode .plan-week-roadmap-bar.is-tool { --band: #0d9488; --band-bg: #e7f6f2; --band-text: #115e59; }
 #plan-mode .plan-week-roadmap-bar.is-research { --band: #3b82f6; --band-bg: #e8f1fb; --band-text: #1e3a8a; }
 #plan-mode .plan-week-roadmap-bar.is-grant { --band: #d97706; --band-bg: #fbf3dd; --band-text: #78350f; }
+#plan-mode .plan-week-roadmap-bar.is-profile { --band: #8b5cf6; --band-bg: #f3ecfa; --band-text: #5b21b6; }
 
 #plan-mode.plan-theme-dark .plan-week-roadmap-bar {
     --band-bg: color-mix(in srgb, var(--band) 22%, #1f2937);
@@ -4028,7 +4268,7 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 }
 
 #plan-mode.plan-theme-dark .plan-week-day-column.weekend .plan-week-day-card {
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--plan-weekend-fill);
 }
 
 /* Today: its name on a tint, and the bar at the left of its card. */
@@ -4064,8 +4304,15 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 #plan-mode .plan-week-time-gutter .plan-week-roadmap-space,
 #plan-mode .plan-week-allday-spacer {
     box-sizing: border-box;
-    padding: 9px 8px 0 0;
+    /* The name stands level with the first line of the row (a task is 22px
+       under 6px of room). As an inline word it sat at the foot of a taller
+       line, and with nothing due that week it touched the "07" under it. */
+    padding: 11px 8px 0 0;
     text-align: right;
+}
+
+#plan-mode .plan-week-allday-spacer > .plan-week-row-label {
+    vertical-align: top;
 }
 
 #plan-mode .plan-week-row-label {
@@ -4342,6 +4589,7 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 #plan-mode .plan-roadmap-card-track.is-tool { --band: #0d9488; --band-bg: #dcefe9; }
 #plan-mode .plan-roadmap-card-track.is-research { --band: #3b82f6; --band-bg: #e2ecf8; }
 #plan-mode .plan-roadmap-card-track.is-grant { --band: #e08a52; --band-bg: #f8e2d3; }
+#plan-mode .plan-roadmap-card-track.is-profile { --band: #8b5cf6; --band-bg: #ebe1f7; }
 
 #plan-mode .plan-roadmap-card-track:hover {
     background: var(--plan-row-hover-bg);
@@ -4512,23 +4760,6 @@ body.dark-mode #plan-mode .plan-modal-dialog {
 
 #plan-mode .plan-calendar-popover-header .plan-calendar-help-icon {
     margin-top: 10px;
-}
-
-#plan-mode .plan-calendar-drawer-close {
-    flex-shrink: 0;
-    width: 38px;
-    height: 38px;
-    border: 1px solid var(--plan-border-color);
-    border-radius: 9px;
-    background: var(--plan-panel-bg);
-    color: var(--plan-text-primary);
-    font-size: 20px;
-    line-height: 1;
-    cursor: pointer;
-}
-
-#plan-mode .plan-calendar-drawer-close:hover {
-    background: var(--plan-row-hover-bg);
 }
 
 #plan-mode .plan-calendar-popover-body {
@@ -5235,6 +5466,25 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
+/* As wide with "Everyone" as with "2 people" or a name, thin or bold. */
+#plan-mode .plan-people-scope-btn {
+    justify-content: center;
+    box-sizing: border-box;
+}
+
+#plan-mode .plan-people-scope-btn--me {
+    min-width: 48px;
+}
+
+#plan-mode .plan-people-scope-btn--all {
+    width: 88px;
+}
+
+#plan-mode .plan-people-scope-btn > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 #plan-mode .plan-people-scope-btn:hover {
     color: var(--plan-text-primary);
 }
@@ -5245,13 +5495,6 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     color: var(--plan-text-primary);
     font-weight: 600;
     box-shadow: 0 1px 2px rgba(27, 61, 74, 0.08);
-}
-
-#plan-mode .plan-people-scope-count {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--plan-text-muted);
-    font-variant-numeric: tabular-nums;
 }
 
 /* The faces: 26px, apart, no ring at rest; the face picked wears a
@@ -5431,6 +5674,31 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     display: block;
 }
 
+/* A person's face in the Lists menu (peopleInListsMenu). */
+#plan-mode .plan-list-menu-icon.has-face .plan-goal-person-dot {
+    width: 20px;
+    height: 20px;
+    font-size: 8px;
+}
+
+/* The names over the People and the Lists in that menu: words, not a
+   button that shows or hides a group. */
+#plan-mode .plan-list-menu-heading.is-static {
+    cursor: default;
+    pointer-events: none;
+}
+
+#plan-mode .plan-list-menu-heading.is-static:first-child {
+    margin-top: 0;
+    border-top: 0 !important;
+}
+
+/* The days a drag in Months covers: the event it makes is for them. */
+#plan-mode .plan-day-row.is-event-span,
+#plan-mode .plan-day-row.is-draft-span {
+    background: color-mix(in srgb, var(--plan-accent-color, #2a9d8f) 16%, transparent) !important;
+}
+
 #plan-mode .plan-list-menu-name {
     flex: 1;
     min-width: 0;
@@ -5512,10 +5780,2341 @@ body.dark-mode #plan-mode .plan-modal-dialog {
     #plan-mode .plan-people-faces {
         flex-wrap: wrap;
     }
+
+    /* The switch has a line of its own here, so nothing beside it moves. */
+    #plan-mode .plan-people-scope-row.is-just-me .plan-people-faces {
+        display: none;
+    }
 }
 
 /* The week on a touch screen: a sideways slide is the days' own (plan.js,
    onWeekTouchMove); an up-and-down one stays the page's scroll. */
 #plan-mode .plan-calendar-container.plan-week-mode {
     touch-action: pan-y;
+}
+
+/* Minimalistic "+ Event" button in the calendar title bar */
+#plan-mode .plan-event-add-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: auto;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+#plan-mode .plan-event-add-btn.hidden {
+    display: none;
+}
+
+/* The sync button right of the Calendars pill (updateCalendarSyncButton). */
+#plan-mode .plan-calendar-sync-btn.hidden {
+    display: none;
+}
+
+#plan-mode .plan-calendar-toggles + .plan-calendar-sync-btn {
+    margin-left: -8px;
+}
+
+#plan-mode .plan-calendar-sync-btn.is-syncing svg {
+    animation: plan-sync-turn 0.9s linear infinite;
+}
+
+@keyframes plan-sync-turn {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #plan-mode .plan-calendar-sync-btn.is-syncing svg {
+        animation: none;
+        opacity: 0.5;
+    }
+}
+
+/* Incremental Google Calendar connect button inside Manage Calendars menu */
+#plan-mode .plan-calendar-connect-btn {
+    display: block;
+    width: calc(100% - 16px);
+    margin: 8px 8px 6px;
+    padding: 8px 12px;
+    border: 1px solid var(--plan-border-color);
+    border-radius: 8px;
+    background: var(--plan-panel-bg-soft, rgba(31, 95, 85, 0.06));
+    color: var(--plan-text-primary);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+}
+
+#plan-mode .plan-calendar-connect-btn:hover:not(:disabled) {
+    border-color: #1f5f55;
+    background: rgba(31, 95, 85, 0.12);
+}
+
+#plan-mode .plan-calendar-connect-btn:disabled {
+    opacity: 0.65;
+    cursor: default;
+}
+
+/* Week view drag-to-create & live event draft block (Apple Calendar style) */
+#plan-mode .plan-week-event-draft {
+    --draft-color: #1f5f55;
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    z-index: 38;
+    pointer-events: none;
+    box-sizing: border-box;
+    padding: 4px 8px;
+    border-radius: 7px;
+    background: var(--draft-color);
+    color: #ffffff;
+    box-shadow:
+        0 2px 6px rgba(27, 61, 74, 0.18),
+        0 0 0 1px rgba(255, 255, 255, 0.25) inset;
+    font-size: 12px;
+    line-height: 1.25;
+    overflow: hidden;
+}
+
+#plan-mode .plan-week-event-draft-title {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#plan-mode .plan-week-event-draft-hours {
+    font-size: 11px;
+    font-weight: 500;
+    opacity: 0.9;
+    white-space: nowrap;
+}
+
+
+#plan-mode .plan-month-event-draft {
+    --draft-color: #1f5f55;
+    display: inline-block;
+    max-width: calc(100% - 8px);
+    padding: 1px 7px;
+    border-radius: 5px;
+    background: var(--draft-color);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+}
+
+/* Selected calendar event (single click selects, double click opens, Delete removes) */
+#plan-mode .plan-calendar-event--selected {
+    outline: 2px solid #1f5f55 !important;
+    outline-offset: 1px;
+    box-shadow: 0 2px 10px rgba(31, 95, 85, 0.28) !important;
+    z-index: 60 !important;
+}
+
+#plan-mode.plan-theme-dark .plan-calendar-event--selected {
+    outline-color: #4db3a2 !important;
+    box-shadow: 0 2px 10px rgba(77, 179, 162, 0.32) !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* The rows above the hours, folded (weekRowLabel in plan.js): a thin  */
+/* band with the row's name, which opens it again. The heights the     */
+/* script sets on the rows give way to the band's.                     */
+/* ------------------------------------------------------------------ */
+/* The name ends where the hours end, as "All-day" does. Its chevron is
+   left of it: right of it, the chevron stood over the edge of the first
+   day. The button reaches over the chevron's room too, so a click on the
+   chevron is a click on it. */
+#plan-mode .plan-week-row-toggle {
+    position: relative;
+    display: inline-block;
+    padding: 0 0 0 10px;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+
+/* A row with an icon for its name (the Roadmap). */
+#plan-mode .plan-week-row-toggle .plan-week-row-icon {
+    display: block;
+}
+
+#plan-mode .plan-week-row-toggle .plan-week-row-chevron {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    margin-top: -2.25px;
+}
+
+#plan-mode .plan-week-row-toggle:hover,
+#plan-mode .plan-week-row-toggle:focus-visible {
+    color: var(--plan-text-primary);
+}
+
+#plan-mode .plan-week-row-chevron {
+    width: 0;
+    height: 0;
+    border-left: 3.5px solid transparent;
+    border-right: 3.5px solid transparent;
+    border-top: 4.5px solid currentColor;
+    opacity: 0;
+    transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+/* Shown when the pointer is on the row's name, and always when folded. */
+#plan-mode .plan-week-row-toggle:hover .plan-week-row-chevron,
+#plan-mode .plan-week-row-toggle:focus-visible .plan-week-row-chevron,
+#plan-mode .plan-week-row-toggle.is-folded .plan-week-row-chevron {
+    opacity: 1;
+}
+
+#plan-mode .plan-week-row-toggle.is-folded .plan-week-row-chevron {
+    transform: rotate(-90deg);
+}
+
+/* Folded, the Roadmap's band is only as tall as its name: an empty band
+   of 28px stood between the days' names and their tasks. */
+#plan-mode .plan-week-grid--roadmap-folded .plan-week-roadmap-space {
+    height: 20px !important;
+}
+
+#plan-mode .plan-week-grid--roadmap-folded .plan-week-time-gutter .plan-week-roadmap-space {
+    padding-top: 2px;
+}
+
+/* The name a little higher in the band, clear of the first hour's. */
+#plan-mode .plan-week-grid--due-folded .plan-week-allday-spacer {
+    padding-top: 3px;
+}
+
+#plan-mode .plan-week-grid--roadmap-folded .plan-week-roadmap-layer {
+    display: none;
+}
+
+#plan-mode .plan-week-grid--due-folded .plan-week-allday-row,
+#plan-mode .plan-week-grid--due-folded .plan-week-allday-spacer {
+    /* The row's name and, under it, the zones' names. */
+    min-height: 38px !important;
+    max-height: 38px !important;
+    overflow: hidden !important;
+}
+
+#plan-mode .plan-week-grid--due-folded .plan-week-allday-row {
+    display: flex;
+    padding-top: 0;
+    padding-bottom: 0;
+}
+
+#plan-mode .plan-week-grid--due-folded .plan-week-allday-row > * {
+    display: none;
+}
+
+/* The rows above the hours stay in view under the days' names while the
+   hours scroll. Each sticks at the height of the rows above it, which
+   setWeekStickyTops in plan.js works out. It covers the hours that go
+   under it: it has a fill of its own and is over the events (a picked
+   event is at 60). */
+#plan-mode .plan-week-day-column .plan-week-roadmap-space,
+#plan-mode .plan-week-day-goals,
+#plan-mode .plan-week-day-goals:empty,
+#plan-mode .plan-week-allday-row {
+    position: sticky;
+    z-index: 65;
+}
+/* An empty goals row is named here too: an older rule for the empty row
+   set its position, and that rule is the stronger one. The row then did
+   not stick: it was a line of a pixel that stood in the Due row, and went
+   up over the days' names when the hours were scrolled. */
+
+#plan-mode .plan-week-day-column > .plan-week-roadmap-space {
+    top: var(--pin-roadmap, 0px);
+}
+
+#plan-mode .plan-week-day-column .plan-week-day-goals {
+    top: var(--pin-goals, 0px);
+}
+
+#plan-mode .plan-week-day-column .plan-week-allday-row {
+    top: var(--pin-due, 0px);
+}
+
+/* The layers of bars (the Roadmap's, All-day's, the goals' pieces) are
+   over the whole grid and stick at its top, so each bar stays on its row.
+   They are as tall as their rows only (plan.js), and the hours scroll
+   under them. */
+#plan-mode .plan-week-roadmap-layer,
+#plan-mode .plan-week-allday-layer,
+#plan-mode .plan-week-bridge-layer {
+    position: sticky;
+    top: 0;
+    grid-area: 1 / 1 / 2 / -1;
+    align-self: start;
+    box-sizing: border-box;
+    pointer-events: none;
+}
+
+#plan-mode .plan-week-day-column .plan-week-roadmap-space {
+    background: var(--plan-week-page-bg, #f5f1ea);
+}
+
+#plan-mode .plan-week-allday-row {
+    --plan-week-card-fill: var(--plan-panel-bg);
+    background:
+        linear-gradient(var(--plan-week-card-fill), var(--plan-week-card-fill)),
+        var(--plan-week-page-bg, #f5f1ea);
+}
+
+#plan-mode .plan-week-day-column.weekend .plan-week-allday-row {
+    --plan-week-card-fill: var(--plan-panel-bg-soft);
+}
+
+#plan-mode.plan-theme-dark .plan-week-day-column.weekend .plan-week-allday-row {
+    --plan-week-card-fill: var(--plan-weekend-fill);
+}
+
+#plan-mode.plan-theme-dark .plan-week-day-column .plan-week-roadmap-space,
+#plan-mode.plan-theme-dark .plan-week-allday-row {
+    --plan-week-page-bg: #15212d;
+}
+
+/* Each day is a stacking context of its own, so the rows' 65 counts only
+   inside the day: the roadmap's bars, the goals' pieces in the gaps and
+   the column of hours at the left stay over the days. */
+#plan-mode .plan-week-day-column {
+    isolation: isolate;
+}
+
+/* The rows' names stick with their rows (the tops: setWeekStickyTops). */
+#plan-mode .plan-week-time-gutter > :not(.plan-week-time-hours) {
+    position: sticky;
+    z-index: 1;
+    background: inherit;
+}
+
+/* A line under the rows once the hours go under them. */
+#plan-mode .plan-week-grid--pinned .plan-week-allday-row,
+#plan-mode .plan-week-grid--pinned .plan-week-allday-spacer {
+    box-shadow: 0 3px 4px -3px rgba(30, 45, 62, 0.18);
+}
+
+/* The Tasks menu (the people in the Lists menu): whose tasks at the left,
+   as tabs, and the search and the lists at the right. */
+#plan-mode .plan-toolbar-menu.plan-toolbar-menu--lists.plan-toolbar-menu--split {
+    /* A row of two sides, as tall as the longer one up to its limit:
+       then each side scrolls. */
+    display: flex;
+    align-items: stretch;
+    width: min(30rem, 92vw);
+    max-width: min(30rem, 92vw);
+    max-height: min(26rem, 60vh);
+    overflow: hidden;
+    padding: 0;
+}
+
+#plan-mode .plan-list-menu-people {
+    flex: 0 0 12rem;
+}
+
+#plan-mode .plan-list-menu-lists {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#plan-mode .plan-list-menu-people,
+#plan-mode .plan-list-menu-lists {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px;
+}
+
+#plan-mode .plan-list-menu-people {
+    border-right: 1px solid var(--plan-border-color);
+    background: var(--plan-panel-bg-soft);
+}
+
+#plan-mode.plan-theme-dark .plan-list-menu-people {
+    background: rgba(255, 255, 255, 0.03);
+}
+
+/* A tab: the picked one is filled, as a picked tab is, in a quiet grey. */
+#plan-mode .plan-list-menu-tab.is-on {
+    background: rgba(30, 45, 62, 0.08) !important;
+}
+
+#plan-mode.plan-theme-dark .plan-list-menu-tab.is-on {
+    background: rgba(255, 255, 255, 0.10) !important;
+}
+
+#plan-mode .plan-list-menu-tab.is-on .plan-list-menu-name {
+    font-weight: 600;
+}
+
+#plan-mode .plan-list-menu-tab:not(.is-on) .plan-list-menu-name {
+    color: var(--plan-text-primary);
+}
+
+#plan-mode .plan-list-menu-people .plan-list-menu-heading.is-static {
+    margin-top: 6px;
+}
+
+/* The zones' names, right over the hours: at the foot of the Due row's
+   name, in the gutter (see createWeekTimeGutter, createViewZoneButton). */
+#plan-mode .plan-week-allday-spacer {
+    position: relative;
+}
+
+#plan-mode .plan-week-zone-names {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 2px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    box-sizing: border-box;
+}
+
+#plan-mode .plan-view-zone-btn {
+    max-width: 100%;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--plan-text-muted);
+    font: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+#plan-mode .plan-view-zone-btn:hover,
+#plan-mode .plan-view-zone-btn.is-open {
+    background: var(--plan-row-hover-bg);
+    color: var(--plan-text-primary);
+}
+
+/* Another zone than the device's: it says so in the accent. */
+/* A zone picked for the view looks as the other zones' names do: the
+   place next to the days already says it is the main one. */
+#plan-mode .plan-view-zone-btn.is-picked {
+    color: inherit;
+}
+
+#plan-mode .plan-toolbar-menu--zone {
+    width: 18rem;
+}
+
+#plan-mode .plan-toolbar-menu--zone .plan-list-menu-count {
+    font-size: 11px;
+}
+
+/* A calendar whose Google account must sign in again: the whole message,
+   and a button to do it (calendarSignInButton). */
+#plan-mode .plan-calendar-item-url.is-full {
+    white-space: normal;
+    overflow: visible;
+}
+
+#plan-mode .plan-calendar-signin-btn {
+    align-self: flex-start;
+    margin: 8px 0 4px 26px;
+    padding: 6px 12px;
+    border: 1px solid var(--plan-border-color);
+    border-radius: 999px;
+    background: var(--plan-panel-bg);
+    color: var(--plan-text-primary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#plan-mode .plan-calendar-signin-btn:hover:not(:disabled) {
+    background: var(--plan-row-hover-bg);
+}
+
+#plan-mode .plan-calendar-signin-btn:disabled {
+    opacity: 0.7;
+    cursor: default;
+}
+
+/* Today in the week: a light grey, not a green frame. The frame and the
+   bar at its left were cut where the day's name sticks, and looked broken. */
+#plan-mode .plan-week-day-column.today .plan-week-day-card {
+    border-color: var(--plan-border-color);
+}
+
+#plan-mode .plan-week-day-column.today .plan-week-day-card::before {
+    display: none;
+}
+
+#plan-mode .plan-week-day-column.today .plan-week-day-header {
+    --plan-week-head-tint: rgba(30, 45, 62, 0.07);
+}
+
+#plan-mode .plan-week-hour-slot.today {
+    background: rgba(30, 45, 62, 0.025);
+}
+
+#plan-mode.plan-theme-dark .plan-week-day-column.today .plan-week-day-header {
+    --plan-week-head-tint: rgba(255, 255, 255, 0.08);
+}
+
+#plan-mode.plan-theme-dark .plan-week-hour-slot.today {
+    background: rgba(255, 255, 255, 0.03);
+}
+
+/* A tool's logo as a list's icon (calendar-tasks.ts). */
+#plan-mode .calendar-task-picture {
+    object-fit: contain;
+    border-radius: 3px;
+}
+
+#plan-mode .plan-list-menu-icon .calendar-task-picture {
+    margin: 0;
+    vertical-align: middle;
+}
+
+/* An event over several days in Months, while it is dragged out and made:
+   one bar down the days (drawMonthDraftSpan). */
+#plan-mode .plan-month-event-draft.plan-month-draft-span {
+    position: absolute;
+    z-index: 6;
+    display: block;
+    max-width: none;
+    box-sizing: border-box;
+    padding: 3px 8px;
+    border-radius: 6px;
+    white-space: nowrap;
+}
+
+/* The event's place, after its time: one line, cut at the end. */
+#plan-mode .plan-week-event-place {
+    display: block;
+    flex-shrink: 0;
+    width: 100%;
+    margin-top: 1px;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--plan-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ------------------------------------------------------------------ */
+/* The bar: the dates at the left; ‹ Today › in the middle of the page, */
+/* Week | Months just left of it; the buttons at the right. Two equal   */
+/* side columns keep ‹ Today › in the middle. The Calendar app adds     */
+/* room for the window's buttons on .plan-bar-start                     */
+/* (apps/calendar/src/calendar-standalone.css).                         */
+/* ------------------------------------------------------------------ */
+#plan-mode .plan-bar-start {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    -webkit-app-region: no-drag;
+}
+
+#plan-mode .plan-toolbar-pill--icon {
+    position: relative;
+    order: 1;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 8px;
+    color: var(--plan-text-secondary);
+}
+
+#plan-mode .plan-toolbar-pill--icon .plan-toolbar-pill-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+
+#plan-mode .plan-settings-btn.hidden {
+    display: none;
+}
+
+@media (min-width: 768px) {
+    #plan-mode .plan-title-bar {
+        display: grid;
+        /* Each side at least as wide as what it holds: on a narrow window
+           ‹ Today › moves off the middle, and the months are not cut. */
+        grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+        flex-wrap: nowrap;
+    }
+
+    #plan-mode .plan-title-bar > .plan-period-nav {
+        justify-self: center;
+    }
+
+    #plan-mode .plan-calendar-sync-nav {
+        justify-self: end;
+        margin-left: 0;
+    }
+
+    #plan-mode .plan-period-display {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    #plan-mode .plan-period-nav {
+        min-width: 0;
+    }
+}
+
+/* A phone: the dates and Week | Months on the first row, ‹ Today › and
+   the buttons under them. */
+@media (max-width: 767px) {
+    #plan-mode .plan-bar-start {
+        flex: 1 1 100%;
+    }
+}
+
+/* More time zones beside the hours (plan.js, createAddZoneButton and
+   shownExtraZones): a "+" at the left of the names, a name over each
+   extra column, and the columns' hours left of the main ones. */
+#plan-mode .plan-zone-add-btn {
+    /* Over the names, at the left of the row's name: on their line it
+       covered the first of them. */
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--plan-text-muted);
+    font: inherit;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+/* Folded, the row has no room for it beside the row's name. */
+#plan-mode .plan-week-grid--due-folded .plan-zone-add-btn {
+    display: none;
+}
+
+#plan-mode .plan-zone-add-btn:hover:not(:disabled) {
+    background: var(--plan-row-hover-bg);
+    color: var(--plan-text-primary);
+}
+
+#plan-mode .plan-zone-add-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+#plan-mode .plan-zone-add-btn .plan-toolbar-pill-label {
+    display: block;
+}
+
+#plan-mode .plan-extra-zone-btn {
+    flex: 0 0 auto;
+    text-align: right;
+}
+
+#plan-mode .plan-week-zone-names .plan-view-zone-btn:not(.plan-extra-zone-btn) {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+#plan-mode .plan-week-zone-names .plan-view-zone-btn {
+    touch-action: none;
+}
+
+#plan-mode .plan-view-zone-btn.is-dragging {
+    position: relative;
+    z-index: 3;
+    background: var(--plan-panel-bg);
+    color: var(--plan-text-primary);
+    box-shadow: 0 2px 8px rgba(30, 45, 62, 0.18);
+    cursor: grabbing;
+}
+
+#plan-mode .plan-week-zone-hours {
+    position: absolute;
+    top: 0;
+}
+
+#plan-mode .plan-week-zone-hour-label {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
+    padding-right: 8px;
+    box-sizing: border-box;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--plan-text-muted);
+    opacity: 0.75;
+    transform: translateY(-6px);
+    white-space: nowrap;
+}
+
+#plan-mode .plan-calendar-signin-error {
+    margin-top: 6px;
+    color: #b3261e;
+    font-size: 12px;
+}
+
+/* ------------------------------------------------------------------ */
+/* The calendars' all-day events in the week: a row at the top of each */
+/* day's card, and the bars on a layer over it, across the days, as in */
+/* Apple's Calendar (drawWeekAllDay in plan.js).                        */
+/* ------------------------------------------------------------------ */
+#plan-mode .plan-week-events-space {
+    flex-shrink: 0;
+    box-sizing: border-box;
+    overflow: hidden;
+    border-bottom: 1px solid var(--plan-border-color);
+}
+
+#plan-mode .plan-week-events-space.is-empty {
+    border-bottom: 0;
+}
+
+#plan-mode .plan-week-time-gutter .plan-week-events-space {
+    border-bottom: 0;
+    /* The gap over the first bar (WEEK_ALLDAY_GAP in plan.js). */
+    padding: 3px 8px 0 0;
+    text-align: right;
+}
+
+/* The name is level with the first bar: the bar's height
+   (WEEK_ALLDAY_LANE), with the word in the middle of it. As an inline
+   word it took the line height of the text round it, and sat low. */
+#plan-mode .plan-week-time-gutter .plan-week-events-space > .plan-week-row-label {
+    display: block;
+    height: 22px;
+    line-height: 22px;
+}
+
+#plan-mode .plan-week-day-column .plan-week-events-space {
+    position: sticky;
+    top: var(--pin-events, 0px);
+    z-index: 65;
+    background: var(--plan-week-card-fill, var(--plan-panel-bg));
+}
+
+#plan-mode .plan-week-day-column.weekend .plan-week-events-space {
+    --plan-week-card-fill: var(--plan-panel-bg-soft);
+}
+
+#plan-mode .plan-week-grid--eased .plan-week-events-space {
+    transition: height 0.22s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #plan-mode .plan-week-grid--eased .plan-week-events-space {
+        transition: none;
+    }
+}
+
+#plan-mode .plan-week-allday-layer {
+    z-index: 5;
+    pointer-events: none;
+}
+
+#plan-mode .plan-week-grid--carousel .plan-week-allday-layer {
+    width: calc(100% + var(--week-step, 0px) * 2 * var(--week-buffer, 1));
+    transform: translateX(calc(var(--week-step, 0px) * -1 * var(--week-buffer, 1)));
+    will-change: translate;
+}
+
+#plan-mode .plan-week-allday-bar {
+    position: absolute;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--cal, #4a90e2) 18%, var(--plan-panel-bg));
+    color: var(--plan-text-primary);
+    font-family: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    pointer-events: auto;
+    cursor: default;
+}
+
+#plan-mode .plan-week-allday-bar:hover {
+    background: color-mix(in srgb, var(--cal, #4a90e2) 26%, var(--plan-panel-bg));
+}
+
+#plan-mode .plan-week-allday-bar.continues-before {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}
+
+#plan-mode .plan-week-allday-bar.continues-after {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+#plan-mode .plan-week-allday-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* The right of the bar, in this order: Settings, search, My tasks |    */
+/* Everyone, Tasks, Calendars, sync, then + (a new event) last, at the  */
+/* top right. The pills are drawn into .plan-calendar-toggles; it gives */
+/* them to this row.                                                    */
+/* ------------------------------------------------------------------ */
+#plan-mode .plan-calendar-sync-nav {
+    gap: 2px;
+}
+
+#plan-mode .plan-calendar-sync-nav .plan-calendar-toggles {
+    display: contents;
+}
+
+#plan-mode .plan-calendar-sync-nav .plan-settings-btn { order: 0; }
+#plan-mode .plan-calendar-sync-nav .plan-bar-search { order: 1; }
+#plan-mode .plan-calendar-sync-nav .plan-people-scope-row { order: 2; }
+#plan-mode .plan-calendar-sync-nav .plan-toolbar-pill--lists { order: 3; }
+#plan-mode .plan-calendar-sync-nav .plan-calendar-add-btn { order: 4; }
+#plan-mode .plan-calendar-sync-nav .plan-toolbar-pill--calendars { order: 4; }
+#plan-mode .plan-calendar-sync-nav .plan-calendar-sync-btn { order: 5; margin-left: 0; }
+#plan-mode .plan-calendar-sync-nav .plan-event-add-btn { order: 6; }
+
+/* My tasks | Everyone between hairlines, apart from the icons. */
+#plan-mode .plan-calendar-sync-nav .plan-people-scope-row {
+    padding: 0 10px;
+    margin: 0 6px;
+    border-left: 1px solid var(--plan-border-color);
+}
+
+/* The months at the very left, Week | Months at the end of the left part. */
+#plan-mode .plan-bar-start .plan-period-display {
+    padding: 0;
+    text-align: left;
+}
+
+#plan-mode .plan-title-bar .plan-period-nav {
+    gap: 0;
+}
+
+#plan-mode .plan-title-bar .plan-period-nav .plan-prev-period-btn,
+#plan-mode .plan-title-bar .plan-period-nav .plan-next-period-btn {
+    width: 24px;
+}
+
+/* The new-event button: a plus alone, as the Calendars and Tasks icons. */
+#plan-mode .plan-calendar-sync-nav .plan-event-add-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 8px;
+}
+
+#plan-mode .plan-calendar-sync-nav .plan-event-add-btn > span {
+    display: none;
+}
+
+#plan-mode .plan-calendar-sync-nav .plan-event-add-btn svg {
+    width: 17px;
+    height: 17px;
+}
+
+/* ‹ Today ›: Google's order, the words in a frame between the arrows. */
+#plan-mode .plan-title-bar .plan-today-btn {
+    width: auto;
+    background: transparent;
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--plan-border-color);
+    border-radius: 999px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--plan-text-primary);
+}
+
+#plan-mode .plan-title-bar .plan-today-btn:hover:not(:disabled) {
+    border-color: var(--plan-border-color);
+}
+
+#plan-mode .plan-title-bar .plan-today-btn.is-current {
+    color: var(--plan-text-muted);
+}
+
+/* ------------------------------------------------------------------ */
+/* The week, closer to other calendars: a narrow gap between the days  */
+/* (WEEK_DAY_GAP in plan.js), smaller corners, and the hours near the   */
+/* left edge.                                                           */
+/* ------------------------------------------------------------------ */
+#plan-mode .plan-calendar-grid.plan-week-grid {
+    column-gap: 4px;
+}
+
+#plan-mode .plan-week-grid--carousel .plan-week-time-gutter {
+    margin-right: -4px;
+    padding-right: 4px;
+}
+
+#plan-mode .plan-week-day-card {
+    border-radius: 8px;
+}
+
+#plan-mode .plan-week-day-column.today .plan-week-day-header {
+    border-radius: 8px;
+}
+
+#plan-mode .plan-calendar-container.plan-week-mode {
+    padding-left: 6px;
+    padding-right: 12px;
+}
+
+#plan-mode .plan-week-hour-label,
+#plan-mode .plan-week-zone-hour-label {
+    padding-right: 6px;
+}
+
+#plan-mode .plan-week-time-gutter .plan-week-roadmap-space,
+#plan-mode .plan-week-allday-spacer,
+#plan-mode .plan-week-time-gutter .plan-week-events-space {
+    padding-right: 6px;
+}
+
+/* The "+" for another time zone shows while the pointer is on the zones'
+   names. Hidden by visibility, with no fade: the Mac's web view did not
+   paint a fade back in. */
+#plan-mode .plan-zone-add-btn {
+    visibility: hidden;
+}
+
+#plan-mode .plan-week-zone-names:hover .plan-zone-add-btn,
+#plan-mode .plan-zone-add-btn:focus-visible,
+#plan-mode .plan-zone-add-btn.is-open {
+    visibility: visible;
+}
+
+/* Once the rows stick, the card's top border scrolls away under them and
+   left a line of a pixel where the hours showed through. The first row of
+   the card covers that line. */
+#plan-mode .plan-week-grid--pinned .plan-week-day-card > .plan-week-events-space:not(.is-empty),
+#plan-mode .plan-week-grid--pinned .plan-week-day-card > .plan-week-events-space.is-empty + .plan-week-day-goals {
+    box-shadow: 0 -1px 0 var(--plan-week-card-fill, var(--plan-panel-bg));
+}
+
+/* While a zone's name is dragged, the others slide to their new places
+   (makeZonesDraggable in plan.js), and the dragged one slides into its
+   own when let go. It follows the pointer with no delay. */
+#plan-mode .plan-week-zone-names.is-zone-dragging .plan-view-zone-btn {
+    transition: translate 0.18s ease;
+}
+
+#plan-mode .plan-week-zone-names.is-zone-dragging .plan-view-zone-btn.is-dragging:not(.is-settling) {
+    transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #plan-mode .plan-week-zone-names.is-zone-dragging .plan-view-zone-btn {
+        transition: none;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The week as one surface, as Google Calendar draws it: no gaps and no */
+/* rounded cards between the days, only a thin line at the left of     */
+/* each day. WEEK_DAY_GAP in plan.js is 0 to match.                     */
+/* ------------------------------------------------------------------ */
+#plan-mode .plan-calendar-grid.plan-week-grid {
+    column-gap: 0;
+}
+
+/* The page's colour under the rows that stick, in the dark theme too (the
+   day's fill is see-through there). */
+#plan-mode.plan-theme-dark .plan-calendar-grid.plan-week-grid,
+#plan-mode.plan-theme-dark .plan-week-day-column {
+    --plan-week-page-bg: #15212d;
+}
+
+/* The hours column stays the page's edge: the days start at its right. */
+#plan-mode .plan-week-grid--carousel .plan-week-time-gutter {
+    margin-right: 0;
+    padding-right: 0;
+}
+
+#plan-mode .plan-week-day-card,
+#plan-mode .plan-week-day-column.today .plan-week-day-card {
+    border: 0;
+    border-left: 1px solid var(--plan-border-color);
+    border-radius: 0;
+    box-shadow: none;
+}
+
+#plan-mode .plan-week-day-column.today .plan-week-day-header {
+    border-radius: 0;
+}
+
+/* The rows that stick over the hours (All-day and the day's goals) get a
+   solid base under the day's own fill, as Due has: the dark theme's fill
+   is see-through, and the hours showed through it. */
+#plan-mode .plan-week-day-column .plan-week-events-space,
+#plan-mode .plan-week-day-column .plan-week-day-goals {
+    background:
+        linear-gradient(var(--plan-week-card-fill, var(--plan-panel-bg)), var(--plan-week-card-fill, var(--plan-panel-bg))),
+        var(--plan-week-page-bg, #f5f1ea);
+}
+
+#plan-mode .plan-week-day-column.weekend .plan-week-day-goals {
+    --plan-week-card-fill: var(--plan-panel-bg-soft);
+}
+
+#plan-mode.plan-theme-dark .plan-week-day-column.weekend .plan-week-events-space,
+#plan-mode.plan-theme-dark .plan-week-day-column.weekend .plan-week-day-goals {
+    --plan-week-card-fill: var(--plan-weekend-fill);
+}
+
+/* The panel's colour, solid: in the dark theme --plan-panel-bg is a
+   see-through white over the page, and what sticks over the hours (the
+   days' names) or crosses the lines between the days (an all-day bar)
+   showed what was under it. */
+#plan-mode {
+    --plan-week-solid-panel: #ffffff;
+}
+
+#plan-mode.plan-theme-dark {
+    --plan-week-solid-panel: #1e2a35;
+}
+
+#plan-mode .plan-week-allday-bar {
+    background: color-mix(in srgb, var(--cal, #4a90e2) 18%, var(--plan-week-solid-panel));
+}
+
+#plan-mode .plan-week-allday-bar:hover {
+    background: color-mix(in srgb, var(--cal, #4a90e2) 26%, var(--plan-week-solid-panel));
+}
+
+/* The days' names on the days' own colour, solid, as in Google Calendar:
+   the week is one surface, and the hours column at its left is the page. */
+#plan-mode .plan-week-grid .plan-week-day-header {
+    background:
+        linear-gradient(var(--plan-week-head-tint, transparent), var(--plan-week-head-tint, transparent)),
+        var(--plan-week-solid-panel);
+}
+
+/* A weekend's name on the weekend's own tint, as its column. */
+#plan-mode .plan-week-grid .plan-week-day-column.weekend .plan-week-day-header {
+    background:
+        linear-gradient(var(--plan-week-head-tint, transparent), var(--plan-week-head-tint, transparent)),
+        linear-gradient(var(--plan-panel-bg-soft), var(--plan-panel-bg-soft)),
+        var(--plan-week-solid-panel);
+}
+
+#plan-mode.plan-theme-dark .plan-week-grid .plan-week-day-column.weekend .plan-week-day-header {
+    background:
+        linear-gradient(var(--plan-week-head-tint, transparent), var(--plan-week-head-tint, transparent)),
+        linear-gradient(var(--plan-weekend-fill), var(--plan-weekend-fill)),
+        var(--plan-week-solid-panel);
+}
+
+/* The line under the names reaches across the day lines too. */
+#plan-mode .plan-week-grid .plan-week-day-column {
+    border-left: 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Calendars: a sidebar at the right, beside the calendar, under its   */
+/* button at the top right (openCalendarDrawer in plan.js). The         */
+/* Calendars button opens it at once: the Roadmap's parts, then the     */
+/* calendars under their accounts, each with a box that shows or hides  */
+/* it. A press on a calendar opens its settings under it.               */
+/* ------------------------------------------------------------------ */
+#plan-mode {
+    position: relative;
+    --plan-sidebar-width: 280px;
+}
+
+#plan-mode .plan-calendar-scrim {
+    display: none;
+}
+
+#plan-mode .plan-calendar-popover {
+    position: absolute;
+    top: var(--plan-sidebar-top, 56px);
+    /* Left of Settings when both are open. */
+    right: var(--plan-settings-room);
+    bottom: 0;
+    left: auto;
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    width: var(--plan-sidebar-width);
+    border: 0;
+    border-left: 1px solid var(--plan-border-color);
+    border-radius: 0;
+    background: var(--plan-app-bg, #f5f1ea);
+    box-shadow: none;
+    overflow: hidden;
+}
+
+#plan-mode.plan-theme-dark .plan-calendar-popover {
+    background: #15212d;
+}
+
+#plan-mode .plan-calendar-popover.hidden {
+    display: none;
+}
+
+/* The calendar makes room at the right: for the Calendar app's Settings
+   drawer (TodoSettingsModal) at the edge, and the Calendars sidebar to
+   its left. */
+#plan-mode {
+    --plan-sidebar-room: 0px;
+    --plan-settings-room: 0px;
+    --plan-settings-width: 300px;
+}
+
+#plan-mode.has-calendar-sidebar {
+    --plan-sidebar-room: var(--plan-sidebar-width);
+}
+
+#plan-mode.has-settings-drawer {
+    --plan-settings-room: var(--plan-settings-width);
+}
+
+#plan-mode:is(.has-calendar-sidebar, .has-settings-drawer) .plan-calendar-container,
+#plan-mode:is(.has-calendar-sidebar, .has-settings-drawer) .plan-week-goals {
+    width: calc(100% - var(--plan-sidebar-room) - var(--plan-settings-room));
+}
+
+/* The gear shows that Settings is open. */
+#plan-mode.has-settings-drawer .plan-settings-btn {
+    background: var(--plan-row-hover-bg, rgba(30, 45, 62, 0.08));
+    color: var(--plan-text-primary);
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings: a drawer at the right of the calendar, the Calendars      */
+/* sidebar to its left (TodoSettingsModal, useCalendarSettingsDrawer).  */
+/* Both the Calendar app and the Planner Calendar tab use it. */
+/* ------------------------------------------------------------------ */
+.todo-shell #plan-mode #settings-modal.settings-drawer {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: auto;
+    z-index: 70;
+    display: flex;
+    width: var(--plan-settings-width, 300px);
+    border-left: 1px solid var(--plan-border-color, var(--border-color-medium));
+    background: var(--plan-app-bg, #f5f1ea);
+}
+
+.todo-shell #plan-mode.plan-theme-dark #settings-modal.settings-drawer {
+    background: #15212d;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .modal-content {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+    --settings-control-width: 128px;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    padding: 6px 12px 8px 16px;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-drawer-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-drawer-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-drawer-close:hover {
+    background: var(--hover-bg);
+    color: var(--text-primary);
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-page-panes {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+/* One section only: no list of sections, and no heading over it. */
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-page-nav,
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-page-heading {
+    display: none;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-sheet-body {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 2px 10px 20px;
+    overflow-y: auto;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-stack {
+    gap: 14px;
+    padding: 0;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-panel {
+    border-radius: 10px;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-panel-rows > .settings-row {
+    min-height: 0;
+    padding: 9px 10px 9px 12px;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-row-label {
+    font-size: 13px;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-select,
+.todo-shell #plan-mode #settings-modal.settings-drawer .language-picker-trigger {
+    font-size: 13px;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-page-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-tertiary);
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-page-feedback {
+    margin: 0;
+}
+
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-page-feedback a,
+.todo-shell #plan-mode #settings-modal.settings-drawer .settings-page-review {
+    color: var(--focus-btn-bg);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+/* Settings → Holidays (settings-holidays.tsx): the set, a box for each of
+   its days, and the reader's own days with a row to add one. */
+.todo-shell #settings-modal .settings-holidays-heading {
+    margin: 4px 4px 0;
+    font-family: inherit;
+    letter-spacing: normal;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.todo-shell #settings-modal .settings-holiday-list,
+.todo-shell #settings-modal .settings-holiday-own {
+    display: flex;
+    flex-direction: column;
+    padding: 6px 10px 8px 12px;
+    border-top: 1px solid var(--border-color-medium);
+}
+
+.todo-shell #settings-modal .settings-holiday {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+    font-size: 13px;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.todo-shell #settings-modal .settings-holiday-own .settings-holiday {
+    cursor: default;
+}
+
+.todo-shell #settings-modal .settings-holiday input[type="checkbox"] {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--focus-btn-bg);
+    cursor: pointer;
+}
+
+.todo-shell #settings-modal .settings-holiday.is-off .settings-holiday-name {
+    color: var(--text-tertiary);
+}
+
+.todo-shell #settings-modal .settings-holiday-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.todo-shell #settings-modal .settings-holiday-rule {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+
+.todo-shell #settings-modal .settings-holiday-rule.is-date {
+    width: 44px;
+}
+
+.todo-shell #settings-modal .settings-holiday-own-title {
+    margin: 0 0 2px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.todo-shell #settings-modal .settings-holiday-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+}
+
+.todo-shell #settings-modal .settings-holiday-remove:hover {
+    background: var(--hover-bg);
+    color: var(--text-primary);
+}
+
+.todo-shell #settings-modal .settings-holiday-add {
+    display: flex;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.todo-shell #settings-modal .settings-holiday-date,
+.todo-shell #settings-modal .settings-holiday-input {
+    min-width: 0;
+    height: 28px;
+    padding: 0 6px;
+    border: 1px solid var(--border-color-medium);
+    border-radius: 6px;
+    background: var(--input-bg, transparent);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+}
+
+.todo-shell #settings-modal .settings-holiday-date {
+    width: 112px;
+    flex-shrink: 0;
+}
+
+.todo-shell #settings-modal .settings-holiday-input {
+    flex: 1;
+}
+
+.todo-shell[data-theme="dark"] #settings-modal .settings-holiday-date {
+    color-scheme: dark;
+}
+
+.todo-shell #settings-modal .settings-holiday-add-btn {
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border-color-medium);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.todo-shell #settings-modal .settings-holiday-add-btn:disabled {
+    color: var(--text-tertiary);
+    cursor: default;
+}
+
+#plan-mode .plan-calendar-popover-header {
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px 8px 16px;
+    border-bottom: 0;
+}
+
+#plan-mode .plan-calendar-popover-title {
+    font-family: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+#plan-mode .plan-calendar-status {
+    font-size: 11px;
+}
+
+#plan-mode .plan-calendar-popover-header .plan-calendar-help-icon {
+    margin-top: 0;
+}
+
+#plan-mode .plan-calendar-drawer-foot {
+    display: none;
+}
+
+#plan-mode .plan-calendar-popover-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 10px 20px;
+}
+
+/* The Roadmap's parts: the rows of the Calendars list, as they were. */
+#plan-mode .plan-calendar-roadmap-section {
+    margin: 0 0 14px;
+}
+
+#plan-mode .plan-calendar-roadmap-section.hidden {
+    display: none;
+}
+
+#plan-mode .plan-calendar-roadmap-section .plan-toolbar-menu-head {
+    padding: 4px 6px;
+}
+
+#plan-mode .plan-calendar-section-head {
+    margin: 0 0 2px;
+    padding: 4px 6px;
+}
+
+#plan-mode .plan-calendar-section-head .plan-calendar-added-title {
+    font-size: 12px;
+}
+
+#plan-mode .plan-calendar-count {
+    font-size: 11px;
+}
+
+/* An account's heading over its calendars. */
+#plan-mode .plan-calendar-group {
+    margin: 10px 6px 2px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--plan-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* A calendar: one line, a row of a list rather than a card. */
+#plan-mode .plan-calendar-list .plan-calendar-item {
+    margin: 0;
+    padding: 0;
+    border-radius: 7px;
+    background: transparent;
+    box-shadow: none;
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item.is-open {
+    margin: 2px 0 6px;
+    background: var(--plan-panel-bg);
+    box-shadow: 0 1px 2px rgba(30, 45, 62, 0.05);
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item-top {
+    align-items: center;
+    gap: 9px;
+    padding: 5px 6px;
+    border-radius: 7px;
+    cursor: pointer;
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item-top:hover {
+    background: var(--plan-row-hover-bg, rgba(30, 45, 62, 0.05));
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item-name {
+    font-size: 13px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item.is-off .plan-calendar-item-top .plan-calendar-item-name {
+    color: var(--plan-text-muted);
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item-url {
+    font-size: 11px;
+}
+
+/* The box that shows or hides a calendar, in its colour. */
+#plan-mode .plan-calendar-item-check {
+    flex-shrink: 0;
+    position: relative;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: 1.5px solid var(--cal);
+    border-radius: 4px;
+    background: var(--cal);
+    cursor: pointer;
+}
+
+#plan-mode .plan-calendar-item-check::after {
+    content: "";
+    position: absolute;
+    left: 4px;
+    top: 1px;
+    width: 4px;
+    height: 8px;
+    border: solid #ffffff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+#plan-mode .plan-calendar-item-check[aria-checked="false"] {
+    background: transparent;
+}
+
+#plan-mode .plan-calendar-item-check[aria-checked="false"]::after {
+    display: none;
+}
+
+#plan-mode .plan-calendar-item-more {
+    flex-shrink: 0;
+    display: inline-flex;
+    margin-left: auto;
+    color: var(--plan-text-muted);
+    visibility: hidden;
+    transition: transform 0.15s ease;
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item-top:hover .plan-calendar-item-more,
+#plan-mode .plan-calendar-list .plan-calendar-item.is-open .plan-calendar-item-more {
+    visibility: visible;
+}
+
+#plan-mode .plan-calendar-list .plan-calendar-item.is-open .plan-calendar-item-more {
+    transform: rotate(90deg);
+}
+
+/* Its settings, under it. */
+#plan-mode .plan-calendar-item-private {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+#plan-mode .plan-calendar-item-private-label {
+    font-size: 12px;
+    color: var(--plan-text-primary);
+}
+
+#plan-mode .plan-calendar-item-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 6px 10px 12px 30px;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-colours,
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-show {
+    margin: 0;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-show {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-show-label,
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-colours-label {
+    width: 100%;
+    font-size: 11px;
+    color: var(--plan-text-muted);
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-colours {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-colour-choice {
+    width: 16px;
+    height: 16px;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-name {
+    font-size: 13px;
+    font-weight: 500;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-show-choice {
+    padding: 4px 9px;
+    font-size: 12px;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-delete {
+    align-self: flex-start;
+    padding: 0;
+    font-size: 12px;
+}
+
+/* Adding a calendar, and what Marked means, smaller in the sidebar. */
+#plan-mode .plan-calendar-popover .plan-calendar-picker {
+    margin: 12px 0 12px;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-select {
+    padding: 8px 10px;
+    font-size: 13px;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-hint {
+    margin: 0 0 16px;
+    padding: 10px 12px;
+    font-size: 11px;
+}
+
+#plan-mode .plan-toolbar-pill--icon.is-pressed {
+    background: var(--plan-row-hover-bg, rgba(30, 45, 62, 0.08));
+}
+
+/* From the planner, in the sidebar: rows as the calendars have, not cards.
+   The words under a name wrap; they are not cut. */
+#plan-mode .plan-calendar-popover .plan-calendar-sources {
+    margin-top: 14px;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source-list {
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source-list .plan-calendar-item {
+    padding: 5px 6px;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source-list .plan-calendar-item + .plan-calendar-item {
+    border-top: 0;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source .plan-calendar-item-top {
+    align-items: flex-start;
+    gap: 9px;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source .plan-calendar-item-swatch {
+    width: 11px;
+    height: 11px;
+    margin-top: 4px;
+    border: 0;
+    border-radius: 50%;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source .plan-calendar-item-name {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source .plan-calendar-item-url {
+    font-size: 11px;
+    line-height: 1.35;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source .plan-calendar-switch {
+    width: 30px;
+    height: 18px;
+    margin-top: 1px;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source .plan-calendar-switch::after {
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+}
+
+#plan-mode .plan-calendar-popover .plan-calendar-source .plan-calendar-switch.is-on::after {
+    transform: translateX(12px);
+}
+
+/* Drag to change the order (makeSortable in plan.js): the others move
+   aside, the one held goes with the pointer. */
+#plan-mode .plan-sortable-item {
+    transition: translate 0.16s ease;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+#plan-mode .plan-sortable-item.is-sort-dragging {
+    position: relative;
+    z-index: 2;
+    transition: none;
+    border-radius: 7px;
+    background: var(--plan-app-bg, #f5f1ea);
+    box-shadow: 0 4px 14px rgba(30, 45, 62, 0.18);
+    cursor: grabbing;
+}
+
+#plan-mode.plan-theme-dark .plan-sortable-item.is-sort-dragging {
+    background: #22303d;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+#plan-mode .plan-sortable-item.is-sort-settling {
+    transition: translate 0.16s ease;
+}
+
+/* An account and its calendars move together, by the heading. */
+#plan-mode .plan-calendar-account {
+    display: flow-root;
+}
+
+#plan-mode .plan-calendar-account > .plan-calendar-group {
+    cursor: grab;
+}
+
+/* ------------------------------------------------------------------ */
+/* The Months view as one sheet, as a printed year calendar: no gaps    */
+/* between the months, a line between them, one border round the        */
+/* scrollable viewport so the outer margins stay put while scrolling.   */
+/* ------------------------------------------------------------------ */
+#plan-mode .plan-calendar-container:not(.plan-week-mode) {
+    flex: 0 1 auto;
+    min-height: 0;
+    margin: 0 12px 12px;
+    padding: 0;
+    width: calc(100% - 24px);
+    max-width: calc(100% - 24px);
+    border: 1px solid var(--plan-border-color);
+    border-radius: 12px;
+    background: var(--plan-panel-bg);
+    box-shadow: 0 1px 2px rgba(30, 45, 62, 0.04);
+}
+
+#plan-mode:is(.has-calendar-sidebar, .has-settings-drawer) .plan-calendar-container:not(.plan-week-mode) {
+    width: calc(100% - var(--plan-sidebar-room) - var(--plan-settings-room) - 24px);
+    max-width: calc(100% - var(--plan-sidebar-room) - var(--plan-settings-room) - 24px);
+}
+
+@media (max-width: 768px) {
+    #plan-mode .plan-calendar-container:not(.plan-week-mode) {
+        margin: 0 8px 12px;
+        width: calc(100% - 16px);
+        max-width: calc(100% - 16px);
+    }
+}
+
+#plan-mode .plan-calendar-grid:not(.plan-week-grid) {
+    gap: 0;
+    align-self: start;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+#plan-mode .plan-calendar-grid:not(.plan-week-grid) > .plan-month-column {
+    border: 0;
+    border-right: 1px solid var(--plan-border-color);
+    border-radius: 0;
+    box-shadow: none;
+    overflow: clip;
+}
+
+#plan-mode .plan-calendar-grid:not(.plan-week-grid) .plan-month-header {
+    position: sticky;
+    top: 0;
+    z-index: 120;
+    /* A solid colour under the panel's: in the dark theme the panel is
+       see-through, and the days showed through the month's name. */
+    background:
+        linear-gradient(var(--plan-panel-bg), var(--plan-panel-bg)),
+        var(--plan-modal-bg);
+}
+
+#plan-mode .plan-calendar-grid:not(.plan-week-grid) > .plan-month-column:first-of-type {
+    border-radius: 0;
+}
+
+#plan-mode .plan-calendar-grid:not(.plan-week-grid) > .plan-month-column:last-of-type {
+    border-right: 0;
+    border-radius: 0;
+}
+
+#plan-mode .plan-month-year {
+    font-weight: 400;
+    color: var(--plan-text-muted);
+    margin-left: 5px;
+}
+
+#plan-mode .plan-calendar-grid:not(.plan-week-grid) > .plan-month-column.is-year-start:not(:first-of-type) {
+    box-shadow: inset 1px 0 0 var(--plan-border-color);
+}
+
+/* A Saturday is shaded only behind its name and date; a Sunday across
+   the whole row (the weekend starts, then the week ends). */
+#plan-mode .plan-day-row.saturday:not(.today) {
+    background: linear-gradient(to right,
+        var(--plan-saturday-bg) 0,
+        var(--plan-saturday-bg) var(--plan-day-label-end, 50px),
+        transparent var(--plan-day-label-end, 50px));
+}
+
+#plan-mode {
+    --plan-saturday-bg: var(--plan-panel-bg-soft);
+}
+
+#plan-mode.plan-theme-dark {
+    --plan-saturday-bg: var(--plan-weekend-fill);
+}
+
+#plan-mode .plan-day-row.saturday:not(.today):hover {
+    background: var(--plan-row-hover-bg);
+}
+
+/* A click on a day writes no note any more: no pencil. */
+#plan-mode .plan-note-area {
+    cursor: default;
+}
+
+/* A new all-day event being made: solid in its calendar's colour, as the
+   new timed event is in the hours. */
+#plan-mode .plan-week-allday-bar.plan-week-allday-bar--draft,
+#plan-mode .plan-week-allday-bar.plan-week-allday-bar--draft:hover {
+    background: var(--draft-color, #1f5f55);
+    color: #ffffff;
+    pointer-events: none;
+}
+
+/* The task being written in the form (renderTaskDraft): as a task, faded,
+   and not to be clicked. */
+#plan-mode .calendar-task.calendar-task--draft {
+    opacity: 0.65;
+    pointer-events: none;
+}
+
+/* A timed event held over the top of a day (its name, the All-day band):
+   dropped there it is an all-day event. See movableEvent in plan.js. */
+#plan-mode .plan-week-allday-bar.plan-week-allday-bar--drop {
+    background: color-mix(in srgb, var(--draft-color, #4a90e2) 45%, transparent);
+    outline: 1.5px dashed var(--draft-color, #4a90e2);
+    outline-offset: -1.5px;
+}
+
+/* An opened calendar: what Marked means, under the choice it explains,
+   and Remove in red with a bin, as a thing that takes away. */
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-note {
+    margin: -2px 0 0;
+    padding: 0;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--plan-text-muted);
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-delete {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    color: #dc2626;
+}
+
+#plan-mode.plan-theme-dark .plan-calendar-item-settings .plan-calendar-item-delete {
+    color: #f87171;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-delete:hover {
+    text-decoration: underline;
+}
+
+/* A calendar's own colour: a "+" on a dot that opens the system's colour
+   box (the input is over the whole dot, not seen). Once a colour is set
+   the dot has that colour and the "+" stays, in an ink that reads on it. */
+#plan-mode .plan-calendar-colour-choice.plan-calendar-colour-custom {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    margin: 0;
+    border: 1px dashed var(--plan-text-muted);
+    background: transparent;
+    color: var(--ink, var(--plan-text-muted));
+    overflow: hidden;
+}
+
+#plan-mode .plan-calendar-colour-choice.plan-calendar-colour-custom.is-on {
+    border-style: solid;
+    border-color: transparent;
+}
+
+#plan-mode .plan-calendar-colour-plus {
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    pointer-events: none;
+}
+
+#plan-mode .plan-calendar-colour-custom input[type="color"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+/* Whose calendar it is: the label over a menu of the board's people. */
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-owner {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+}
+
+#plan-mode .plan-calendar-item-settings .plan-calendar-item-owner .plan-calendar-item-show-label {
+    width: auto;
+}
+
+#plan-mode .plan-calendar-owner-select {
+    max-width: 100%;
+    padding: 5px 8px;
+    border: 1px solid var(--plan-border-color);
+    border-radius: 8px;
+    background: var(--plan-panel-bg-soft);
+    color: var(--plan-text-primary);
+    font: inherit;
+    font-size: 12px;
+}
+
+/* ------------------------------------------------------------------ */
+/* The week as one block with an end.                                   */
+/* ------------------------------------------------------------------ */
+
+/* As much room over a day's name as under it (it was 12px over, 4px
+   under). The sum is the same, so the rows under it do not move. */
+#plan-mode .plan-week-day-column .plan-week-day-header {
+    padding-top: 8px;
+    padding-bottom: 8px;
+}
+
+/* The days end at the line of midnight. The grid was at least as tall as
+   the page, so in a tall window the days went on under that line. */
+#plan-mode .plan-calendar-grid.plan-week-grid {
+    min-height: 0;
+}
+
+#plan-mode .plan-week-grid .plan-week-day-column {
+    min-height: 0;
+}
+
+/* Round corners, a little: at the top on the names of the first and the
+   last day on show (they stay at the top of the page), at the foot on the
+   days themselves. A clip-path, not a hidden overflow: that would be a
+   scroller of its own, and the names would not stay at the top. */
+/* The top corners are a piece of the page's colour over the name's own
+   corner, not a radius on the name: the name stays at the top while the day
+   moves under it, and a round corner there showed the day through it. */
+#plan-mode .plan-week-grid .plan-week-day-column.is-week-first .plan-week-day-header::before,
+#plan-mode .plan-week-grid .plan-week-day-column.is-week-last .plan-week-day-header::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    width: 8px;
+    height: 8px;
+    pointer-events: none;
+}
+
+#plan-mode .plan-week-grid .plan-week-day-column.is-week-first .plan-week-day-header::before {
+    left: 0;
+    background: radial-gradient(circle at 100% 100%, transparent 7.5px, var(--plan-week-page-bg, #f5f1ea) 8px);
+}
+
+#plan-mode .plan-week-grid .plan-week-day-column.is-week-last .plan-week-day-header::after {
+    right: 0;
+    background: radial-gradient(circle at 0 100%, transparent 7.5px, var(--plan-week-page-bg, #f5f1ea) 8px);
+}
+
+#plan-mode .plan-week-grid .plan-week-day-column.is-week-first {
+    clip-path: inset(0 round 0 0 0 8px);
+}
+
+#plan-mode .plan-week-grid .plan-week-day-column.is-week-last {
+    clip-path: inset(0 round 0 0 8px 0);
+}
+
+
+/* The two ends of an all-day event the reader can change: a drag of one
+   changes its first or its last day (allDayBarEnds in plan.js). */
+#plan-mode .plan-week-allday-end {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 7px;
+    cursor: ew-resize;
+    touch-action: none;
+}
+
+#plan-mode .plan-week-allday-end--start {
+    left: 0;
+}
+
+#plan-mode .plan-week-allday-end--end {
+    right: 0;
+}
+
+#plan-mode .plan-week-allday-end:hover,
+#plan-mode .plan-week-allday-bar.is-resizing .plan-week-allday-end {
+    background: color-mix(in srgb, var(--cal, #4a90e2) 55%, transparent);
+}
+
+#plan-mode .plan-week-allday-bar.is-resizing {
+    z-index: 2;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--cal, #4a90e2) 70%, transparent);
+}
+
+/* The days' names are quiet, as in Apple's Calendar: the plain face, not
+   bold, and the same on all seven days. A weekend differs only by the
+   light shade of its column. Today's name is a little stronger. */
+#plan-mode .plan-week-grid .plan-week-day-name,
+#plan-mode .plan-week-grid .plan-week-day-column.weekend .plan-week-day-name {
+    font-family: "Schibsted Grotesk", -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 14px;
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 18px;
+    color: color-mix(in srgb, var(--plan-text-primary) 72%, transparent);
+}
+
+#plan-mode .plan-week-grid .plan-week-day-column.today .plan-week-day-name {
+    font-weight: 600;
+    color: var(--plan-text-primary);
+}
+
+/* The time of day, as in Apple's Calendar: the time in a pill beside the
+   hours, a faint line across all the days, the strong line on today. */
+#plan-mode .plan-week-now-faint {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 1;
+    height: 1px;
+    margin-top: 0.5px;
+    background: color-mix(in srgb, #e76f51 20%, transparent);
+    pointer-events: none;
+}
+
+#plan-mode .plan-week-now-pill {
+    position: absolute;
+    right: 4px;
+    z-index: 2;
+    transform: translateY(calc(-50% + 1px));
+    padding: 1px 5px;
+    border-radius: 999px;
+    /* A quiet grey badge, not the line's colour: the time is not an alarm. */
+    background: color-mix(in srgb, var(--plan-text-primary) 16%, var(--plan-week-page-bg, #f5f1ea));
+    color: var(--plan-text-primary);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 14px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+}
+
+#plan-mode .plan-week-hour-label.is-under-now {
+    visibility: hidden;
+}
+
+/* No shade behind the days' names, as in Apple's Calendar: they are on
+   the page's own colour, the weekend's and today's too. Solid, because
+   the names stay at the top while the hours move under them. Today is
+   told by its stronger name. */
+#plan-mode .plan-week-grid .plan-week-day-column .plan-week-day-header,
+#plan-mode .plan-week-grid .plan-week-day-column.weekend .plan-week-day-header,
+#plan-mode.plan-theme-dark .plan-week-grid .plan-week-day-column.weekend .plan-week-day-header,
+#plan-mode .plan-week-grid .plan-week-day-column.today .plan-week-day-header,
+#plan-mode.plan-theme-dark .plan-week-grid .plan-week-day-column.today .plan-week-day-header {
+    background: var(--plan-week-page-bg, #f5f1ea);
+}
+
+/* The line of the time of day has no dot at its start: the pill beside
+   the hours says where it is. */
+#plan-mode .plan-week-now-marker::before {
+    display: none;
+}
+
+/* Today has no fill of its own: it is told by its stronger name. */
+#plan-mode .plan-week-grid .plan-week-hour-slot.today,
+#plan-mode.plan-theme-dark .plan-week-grid .plan-week-hour-slot.today {
+    background: transparent;
+}
+
+/* The line under the Due row is twice as thick as the lines of the hours,
+   as the line under All-day in Apple's Calendar: it parts the rows that
+   stay at the top from the hours. An inner shadow adds the second pixel,
+   so the row is no taller and the days stay level with the row's name. */
+#plan-mode .plan-week-day-column .plan-week-allday-row {
+    box-shadow: inset 0 -1px 0 var(--plan-border-color);
+}
+
+#plan-mode .plan-week-grid--pinned .plan-week-day-column .plan-week-allday-row {
+    box-shadow:
+        inset 0 -1px 0 var(--plan-border-color),
+        0 3px 4px -3px rgba(30, 45, 62, 0.18);
+}
+
+/* Today's name is in the same quiet grey badge as the time of day. The
+   margin takes back the badge's own height, so the row is no taller. */
+#plan-mode .plan-week-grid .plan-week-day-column.today .plan-week-day-name {
+    margin: -2px 0;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--plan-text-primary) 16%, var(--plan-week-page-bg, #f5f1ea));
+}
+
+/* An event's name on one line is cut where the line ends, in a word if
+   need be, so the line is full before the dots (plan.js sets the class). */
+#plan-mode .plan-week-event-title.plan-week-event-title--one-line {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+/* One of a repeating series: a small mark after the event's time. */
+#plan-mode .plan-week-event-repeat {
+    display: inline-flex;
+    margin-left: 4px;
+    vertical-align: -1px;
+    opacity: 0.8;
+}
+
+/* ------------------------------------------------------------------ */
+/* Calendar events at rest and picked. At rest an event is quiet: a    */
+/* thin part of its calendar's colour as the fill, and its words in a  */
+/* tone of that colour. Picked, it is filled with the colour itself,   */
+/* with white words (--cal-ink, set in plan.js: dark on a light tint). */
+/* So a week of many events is calm, and the picked one is easy to see.*/
+/* ------------------------------------------------------------------ */
+#plan-mode .plan-week-event.calendar-event {
+    border-color: color-mix(in srgb, var(--cal, #4a90e2) 32%, transparent);
+    background: color-mix(in srgb, var(--cal, #4a90e2) 13%, #fff);
+}
+
+#plan-mode .plan-week-event.calendar-event .plan-week-event-title {
+    color: color-mix(in srgb, var(--cal, #4a90e2) 45%, #000);
+}
+
+#plan-mode .plan-week-event.calendar-event .plan-week-event-time,
+#plan-mode .plan-week-event.calendar-event .plan-week-event-place {
+    color: color-mix(in srgb, var(--cal, #4a90e2) 50%, #000);
+}
+
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event {
+    border-color: color-mix(in srgb, var(--cal, #4a90e2) 38%, transparent);
+    background: color-mix(in srgb, var(--cal, #4a90e2) 20%, #1b232b);
+}
+
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event .plan-week-event-title {
+    color: color-mix(in srgb, var(--cal, #4a90e2) 30%, #fff);
+}
+
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event .plan-week-event-time,
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event .plan-week-event-place {
+    color: color-mix(in srgb, var(--cal, #4a90e2) 40%, #fff);
+}
+
+/* Picked: the colour itself, in both themes. No outline: the fill says it. */
+#plan-mode .plan-week-event.calendar-event.plan-calendar-event--selected,
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event.plan-calendar-event--selected,
+#plan-mode .plan-week-allday-item.calendar-event.plan-calendar-event--selected,
+#plan-mode .plan-week-allday-bar.plan-calendar-event--selected {
+    outline: 0 !important;
+    /* A little of the page's dark blue in it: the colour alone was loud. */
+    border-color: color-mix(in srgb, var(--cal, #4a90e2) 62%, #10202a);
+    background: color-mix(in srgb, var(--cal, #4a90e2) 62%, #10202a);
+    color: var(--cal-ink, #fff);
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--cal, #4a90e2) 25%, transparent) !important;
+}
+
+#plan-mode .plan-week-event.calendar-event.plan-calendar-event--selected .plan-week-event-title,
+#plan-mode .plan-week-event.calendar-event.plan-calendar-event--selected .plan-week-event-time,
+#plan-mode .plan-week-event.calendar-event.plan-calendar-event--selected .plan-week-event-place {
+    color: var(--cal-ink, #fff);
+}
+
+/* Dark theme: a picked event is a deeper part of its colour over the page
+   (the fill every event had before they were made quiet), with white
+   words and a clear edge. The colour itself was too light on the dark page. */
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event.plan-calendar-event--selected,
+#plan-mode.plan-theme-dark .plan-week-allday-item.calendar-event.plan-calendar-event--selected,
+#plan-mode.plan-theme-dark .plan-week-allday-bar.plan-calendar-event--selected {
+    border-color: color-mix(in srgb, var(--cal, #4a90e2) 75%, transparent);
+    background: color-mix(in srgb, var(--cal, #4a90e2) 38%, #1b232b);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3) !important;
+}
+
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event.plan-calendar-event--selected .plan-week-event-title {
+    color: #fff;
+}
+
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event.plan-calendar-event--selected .plan-week-event-time,
+#plan-mode.plan-theme-dark .plan-week-event.calendar-event.plan-calendar-event--selected .plan-week-event-place {
+    color: rgba(255, 255, 255, 0.82);
+}
+
+/* Dark theme: the box of a calendar in the Calendars drawer is drawn as
+   a small picked event (the deep fill, an edge in the colour, a white
+   tick). At full strength the box was a brighter colour than the events
+   of its calendar, and the two did not look like the same calendar. */
+#plan-mode.plan-theme-dark .plan-calendar-item-check {
+    border-color: color-mix(in srgb, var(--cal, #4a90e2) 75%, transparent);
+    background: color-mix(in srgb, var(--cal, #4a90e2) 38%, #1b232b);
+}
+
+#plan-mode.plan-theme-dark .plan-calendar-item-check[aria-checked="false"] {
+    background: transparent;
+}
+
+/* A calendar event held over a day's Due row: dropped there it becomes a
+   to-do of that day. See movableEvent in plan.js. */
+#plan-mode .plan-week-allday-row.is-event-drop {
+    box-shadow: inset 0 0 0 1.5px var(--plan-accent-color);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--plan-accent-color) 16%, transparent);
+}
+
+/* The to-do the event will be: plain, not faint as a task being typed. */
+#plan-mode .plan-week-allday-row.is-event-drop .calendar-task--draft {
+    opacity: 1;
+}
+
+/* An all-day event the reader can drag to another day or into the hours. */
+#plan-mode .plan-week-allday-bar--movable {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+/* The Due row while something is held over it (a task, a goal, or an event
+   that will be a to-do). The tint is laid over the row's solid ground, not
+   in place of it: the row sticks over the hours, and with the tint alone
+   the hours and their lines showed through it. */
+#plan-mode .plan-week-allday-row.plan-week-goal-drop-highlight {
+    background:
+        linear-gradient(rgba(42, 157, 143, 0.1), rgba(42, 157, 143, 0.1)),
+        linear-gradient(var(--plan-week-card-fill), var(--plan-week-card-fill)),
+        var(--plan-week-page-bg, #f5f1ea);
+}
+
+#plan-mode .plan-week-allday-row.is-event-drop {
+    background:
+        linear-gradient(
+            color-mix(in srgb, var(--plan-accent-color) 16%, transparent),
+            color-mix(in srgb, var(--plan-accent-color) 16%, transparent)
+        ),
+        linear-gradient(var(--plan-week-card-fill), var(--plan-week-card-fill)),
+        var(--plan-week-page-bg, #f5f1ea);
+}
+
+/* The lower edge of the Due row can be dragged to set its height
+   (setupWeekDueResize in plan.js). */
+#plan-mode .plan-week-due-edge-hover,
+#plan-mode .plan-week-due-edge-hover *,
+#plan-mode .plan-week-due-edge-dragging,
+#plan-mode .plan-week-due-edge-dragging * {
+    cursor: row-resize !important;
+}
+
+#plan-mode .plan-week-due-edge-dragging {
+    user-select: none;
+}
+
+/* An all-day event that can only go up or down to another line
+   (allDayBarReorder in plan.js). */
+#plan-mode .plan-week-allday-bar--reorderable {
+    cursor: grab;
+}
+
+/* A multi-day event's bar in the Months view, while it is dragged to other days. */
+#plan-mode .plan-note-line-container.vertical-line.is-dragging {
+    opacity: 0.75;
+    cursor: grabbing;
+    z-index: 200;
+}
+
+/* The whole event on the days it is dragged to: it takes no presses. */
+#plan-mode .plan-month-bar-preview,
+#plan-mode .plan-month-bar-preview * {
+    pointer-events: none;
 }

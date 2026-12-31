@@ -136,6 +136,18 @@ export type TodoTask = {
    * no time and no zone. Null means no due date.
    */
   dueOn: string | null;
+  /**
+   * The time on the due day, "HH:MM" with no zone, for the few tasks the
+   * reader gave one (due-time.ts). Null or left out: a task with a day and
+   * no time, which is what most tasks are. Never set without a due day.
+   */
+  dueTime?: string | null;
+  /**
+   * The time zone the time is in ("America/New_York"): `dueOn` and
+   * `dueTime` are then the day and the clock there (due-zone.ts). Null or
+   * left out for a time that is the same wherever the reader is.
+   */
+  dueZone?: string | null;
   completed: boolean;
   completedAt: string | null;
   isFavourite: boolean;
@@ -270,6 +282,8 @@ export type TodoTaskPatch = Partial<
     | "text"
     | "notesHtml"
     | "dueOn"
+    | "dueTime"
+    | "dueZone"
     | "completed"
     | "isFavourite"
     | "favouritePosition"

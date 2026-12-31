@@ -33,7 +33,7 @@ export type AddTaskComposerProps = {
   /** Off, the row has no assign chip. The setting is in TodoSettingsModal. */
   assignEnabled?: boolean;
   /**
-   * On, the due-day picker offers "Show on the Calendar", as a task's own
+   * On, the due-day picker offers "Show in Months view", as a task's own
    * picker does. It follows the Calendar View setting.
    */
   calendarEnabled?: boolean;
@@ -58,13 +58,29 @@ export type AddTaskComposerProps = {
    * board left open overnight does not give yesterday.
    */
   initialDraft?: Partial<TaskDraft> | (() => Partial<TaskDraft>);
+  /**
+   * Who a new task is for when `initialDraft` does not say: the reader, so
+   * a task is theirs unless they pick someone else. Empty, it is for
+   * nobody.
+   */
+  defaultAssigneeIds?: string[];
   /** Put the caret in the box when it shows. */
   autoFocus?: boolean;
+  /** Told each change of the draft: the Calendar draws the task as it is
+      written. */
+  onDraftChanged?: (draft: TaskDraft) => void;
 };
 
 /** A new draft: empty, with what the box is given to start with. */
-function makeDraft(given: AddTaskComposerProps["initialDraft"]): TaskDraft {
-  return { ...EMPTY_TASK_DRAFT, ...(typeof given === "function" ? given() : given) };
+function makeDraft(
+  given: AddTaskComposerProps["initialDraft"],
+  defaultAssigneeIds: string[] = []
+): TaskDraft {
+  return {
+    ...EMPTY_TASK_DRAFT,
+    assigneeIds: defaultAssigneeIds,
+    ...(typeof given === "function" ? given() : given),
+  };
 }
 
 /**
@@ -89,7 +105,9 @@ export function useAddTaskComposer({
   uploadImageForList,
   resolveImageSrc,
   initialDraft,
+  defaultAssigneeIds,
   autoFocus = false,
+  onDraftChanged,
 }: AddTaskComposerProps) {
   const textRef = React.useRef<HTMLInputElement | null>(null);
   const wrapperRef = React.useRef<HTMLDivElement | null>(null);
@@ -128,7 +146,9 @@ export function useAddTaskComposer({
     board, which is what made typing a title feel slow.
   */
   /** The draft as the box last started it. Not changed since: see `open`. */
-  const [startDraft, setStartDraft] = React.useState<TaskDraft>(() => makeDraft(initialDraft));
+  const [startDraft, setStartDraft] = React.useState<TaskDraft>(() =>
+    makeDraft(initialDraft, defaultAssigneeIds)
+  );
   const [draft, onDraftChange] = React.useState<TaskDraft>(startDraft);
   /* A box on a list's tab adds to that list. On All it starts on the
      list it last added a task to, kept per device, or on no list; there
@@ -137,15 +157,47 @@ export function useAddTaskComposer({
   const [rememberedId, setRememberedId] = React.useState<string | null>(() =>
     onAll ? readLastAddList() : null
   );
+  const defaultsKey = (defaultAssigneeIds ?? []).join(",");
   const startAgain = React.useCallback(() => {
-    const fresh = makeDraft(initialDraft);
+    const fresh = makeDraft(initialDraft, defaultsKey ? defaultsKey.split(",") : []);
     setStartDraft(fresh);
     onDraftChange(fresh);
-  }, [initialDraft]);
+  }, [initialDraft, defaultsKey]);
+  /* The people load after the box is drawn, so at first the reader is not
+     known. A box nobody has used yet starts again once they are; one
+     being used keeps what is in it. */
+  const untouched = draft === startDraft;
+  const untouchedRef = React.useRef(untouched);
+  React.useInsertionEffect(() => {
+    untouchedRef.current = untouched;
+  });
+  const startAgainRef = React.useRef(startAgain);
+  React.useInsertionEffect(() => {
+    startAgainRef.current = startAgain;
+  });
+  // Only on a change: run when the box is first drawn, it threw away
+  // letters typed before the effect ran.
+  const shownDefaultsRef = React.useRef(defaultsKey);
   React.useEffect(() => {
-    if (autoFocus) textRef.current?.focus();
+    if (shownDefaultsRef.current === defaultsKey) return;
+    shownDefaultsRef.current = defaultsKey;
+    if (untouchedRef.current) startAgainRef.current();
+  }, [defaultsKey]);
+  React.useEffect(() => {
+    if (!autoFocus) return;
+    const box = textRef.current;
+    box?.focus();
+    // After a name the box starts with, not before it.
+    box?.setSelectionRange(box.value.length, box.value.length);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const draftChangedRef = React.useRef(onDraftChanged);
+  React.useInsertionEffect(() => {
+    draftChangedRef.current = onDraftChanged;
+  });
+  React.useEffect(() => {
+    draftChangedRef.current?.(draft);
+  }, [draft]);
   const patch = React.useCallback(
     (fields: Partial<TaskDraft>) =>
       onDraftChange((current) => ({ ...current, ...fields })),
@@ -329,8 +381,9 @@ export function useAddTaskComposer({
     setAssignOpen(false);
     setListOpen(false);
     setSubtaskAssignKey(null);
-    startAgain();
+    // Handed over first: what the box starts again with can depend on it.
     onSubmit(final);
+    startAgain();
     textRef.current?.focus();
   }
 

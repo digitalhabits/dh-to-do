@@ -325,7 +325,7 @@ export function TaskOverlayChips({ m, task, withInfo = true }: { m: TodoPageMode
         <TaskOverlayDue
           task={task}
           planEnabled={m.planEnabled}
-          mutateTask={m.mutateTask}
+          mutateTask={m.mutateTaskUndoable}
           soonEnd={() => columnEnd(m.boardColumns.week)}
           lang={m.lang}
           t={m.t}

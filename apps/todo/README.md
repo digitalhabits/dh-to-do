@@ -13,10 +13,18 @@ From the monorepo root:
 
 ## Distribution
 
-The app goes out through the Mac App Store and the Microsoft Store only
-(decided 2026-09-19). The stores update it, so 3.x has no updater. Versions
-2.x also had a direct download with the Tauri updater. That download stops
-with 3.0.0. A Developer ID build (`pnpm todo:build`) is for tests.
+- **Mac:** the Mac App Store only. A Developer ID build (`pnpm todo:build`) is
+  for tests.
+- **Windows:** the Microsoft Store, and a signed installer from the GitHub
+  release for people who cannot use the Store, such as staff at an
+  institution.
+- **Linux:** an AppImage and a .deb from the GitHub release.
+
+The stores update what they installed, and those packages have no updater.
+The Windows installer and the AppImage update themselves as Mail does: a
+notice says that a new version is ready and what is new, and it installs on a
+click or when the reader quits (`src-tauri/src/updates.rs`). They read
+`latest.json` from the newest published release.
 
 The identifier is `com.redd.do`, the identifier of 2.x, so 3.x updates 2.x
 in both stores. Do not change it: the store listings are tied to it, and the
@@ -51,6 +59,20 @@ still draw the focus bar with private API.
 **Microsoft Store.** `scripts/build-win-store.ps1` uses the packaging steps of
 Mail's script. The identity is the one 2.x has, `ReduceDigitalDistraction.ReDDTodo`.
 Version 3 is in the Microsoft Store.
+
+## The Windows installer
+
+```bash
+pnpm --dir apps/todo app:build:win-direct             # signed: for-distribution/*-setup.exe
+pnpm --dir apps/todo app:build:win-direct -Unsigned   # for a test on this computer
+```
+
+It installs for one person and asks for no administrator password. It is
+signed with the Centre's Azure signing account
+(`scripts/sign-windows.ps1`). It keeps its board apart from the Store app's
+board, because Windows gives a Store app a folder of its own. To move from one
+to the other, use Settings → Data: save a backup in the old app, and open it in
+the new one.
 
 ## Storage
 

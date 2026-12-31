@@ -9,9 +9,9 @@
  * only retries a day whose send failed. main.tsx starts this in the main
  * window only, so the focus windows never count.
  *
- * Only a store build sends it: scripts/build-mas-package.cjs and
- * scripts/build-win-store.ps1 set VITE_TODO_STORE, which is also the
- * platform sent. Never before the welcome screen is accepted, nor when the
+ * Only a store build and the Windows download send it: the scripts
+ * build-mas-package.cjs, build-win-store.ps1 and build-win-direct.ps1 set
+ * VITE_TODO_STORE. Both Windows builds send the platform "windows". Never before the welcome screen is accepted, nor when the
  * user turned it off in Settings ("Send anonymous usage count"). The key is
  * a random id replaced each calendar month, so two months of one install
  * cannot be joined. Nothing about tasks, lists or accounts is sent.
@@ -121,10 +121,11 @@ async function maybeSendUsagePing(): Promise<void> {
  * VITE_TODO_STORE of a production build (main.tsx), else undefined.
  */
 export function startUsagePing(build: string | undefined): void {
-  if (store || (build !== "mac" && build !== "windows")) return;
-  store = build;
+  const platform = build === "windows-direct" ? "windows" : build;
+  if (store || (platform !== "mac" && platform !== "windows")) return;
+  store = platform;
   const w = window as unknown as PingWindow;
-  w.__TODO_USAGE_PING__ = build;
+  w.__TODO_USAGE_PING__ = platform;
   const win = w.__TAURI__?.window?.getCurrentWindow?.();
   win?.isVisible().then((shown) => { if (shown) void maybeSendUsagePing(); }, () => {});
   win?.onFocusChanged(({ payload: focused }) => { if (focused) void maybeSendUsagePing(); }).catch(() => {});

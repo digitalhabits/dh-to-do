@@ -69,6 +69,7 @@ import {
   listMicrosoftTaskChanges,
   patchMicrosoftTask,
 } from "./microsoft-tasks";
+import { writeSettledTask } from "./sync-write";
 import { randomUUID } from "./uuid";
 
 type Row = Record<string, unknown>;
@@ -297,23 +298,15 @@ async function syncLinkedTask(sync: ListSync, row: Row, base: MicrosoftBase) {
   };
   // Agreed and on record: most tasks on most polls. Nothing to write.
   if (!pushed && !pulled && row.microsoft_base === JSON.stringify(nextBase)) return;
-  await todoDb().query(
-    `UPDATE todo_tasks SET text = $1, notes_html = $2, completed = $3,
-       completed_at = CASE WHEN $3 AND NOT completed THEN NOW()
-                           WHEN NOT $3 THEN NULL
-                           ELSE completed_at END,
-       due_on = $4,
-       updated_at = CASE WHEN $5 THEN $6 ELSE updated_at END
-     WHERE id = $7`,
-    [
-      title.pull ? title.value : (row.text as string),
-      notes.html || null,
-      done.value,
-      due.value || null,
-      pulled,
-      new Date(timeMs(remoteTime) || Date.now()).toISOString(),
-      row.id,
-    ]
+  await writeSettledTask(
+    row,
+    {
+      text: title.pull ? title.value : (row.text as string),
+      notesHtml: notes.html,
+      done: done.value,
+      due: due.value,
+    },
+    { stamp: pulled ? new Date(timeMs(remoteTime) || Date.now()).toISOString() : null }
   );
   await saveLink(sync, row.id as string, microsoftId, nextBase);
   if (pulled) sync.counts.updated += 1;

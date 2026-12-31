@@ -72,12 +72,12 @@ export function renderTitleBar(m: TodoPageModel) {
             active={view}
             onSelect={setView}
             items={[
-              { id: "lists" as const, title: "Lists View", icon: <ListsIcon /> },
+              { id: "lists" as const, title: t("listsView"), icon: <ListsIcon /> },
               ...(!kanbanEnabled
                 ? [
                     {
                       id: "favourites" as const,
-                      title: "Favourites View",
+                      title: t("favouritesView"),
                       icon: <HeartIcon size={16} filled />,
                     },
                   ]
@@ -122,6 +122,7 @@ export function renderGroupsRow(m: TodoPageModel) {
     groupsForRender,
     groupsSorted,
     openCreateGroupModal,
+    t,
   } = m;
   return (
     view === "lists" && groupsEnabled && !focusMode ? (
@@ -131,7 +132,7 @@ export function renderGroupsRow(m: TodoPageModel) {
           {groupsForRender.map((group) => renderGroupTab(m, group))}
           <button
             className="add-group-btn"
-            title="Add new group"
+            title={t("addNewGroup")}
             onClick={openCreateGroupModal}
           >
             <Plus size={16} strokeWidth={2} aria-hidden />
@@ -150,6 +151,7 @@ export function renderTabsRow(m: TodoPageModel) {
     lists,
     activeGroup,
     openCreateListModal,
+    t,
   } = m;
   // Everything has the plain row: All, then every list, group by group.
   // A list is made in a group, so the + is in each group, not here.
@@ -163,7 +165,7 @@ export function renderTabsRow(m: TodoPageModel) {
           {canAddList ? (
             <button
               className="add-tab-btn-subtle"
-              title="Add new tab"
+              title={t("addNewTab")}
               onClick={openCreateListModal}
             >
               <Plus size={16} strokeWidth={2} aria-hidden />

@@ -404,6 +404,26 @@ mod native_eventkit {
         })
     }
 
+    /// Put the reminder in another list. Its notes and alarms go with it. The
+    /// id is answered, because it can change between two accounts.
+    pub fn move_task(task_id: String, list_id: String) -> Result<RemindersResult, String> {
+        ensure_access()?;
+
+        let store = reminders_store();
+        let reminder = find_reminder(&store, &task_id)?;
+        let calendar = find_calendar(&store, &list_id)?;
+        unsafe {
+            reminder.setCalendar(Some(&calendar));
+        }
+        save_reminder(&store, &reminder)?;
+
+        Ok(RemindersResult {
+            success: Some(true),
+            error: None,
+            id: Some(unsafe { reminder.calendarItemIdentifier() }.to_string()),
+        })
+    }
+
     pub fn delete_task(task_id: String) -> Result<RemindersResult, String> {
         ensure_access()?;
 
@@ -570,6 +590,28 @@ pub async fn update_reminders_notes(
     #[cfg(target_os = "macos")]
     {
         run_reminders_blocking(move || native_eventkit::update_notes(task_id, notes)).await
+    }
+}
+
+/// Move a Reminders task to another list
+#[command]
+pub async fn move_reminders_task(
+    task_id: String,
+    list_id: String,
+) -> Result<RemindersResult, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (task_id, list_id);
+        return Ok(RemindersResult {
+            success: Some(false),
+            error: Some("Not on macOS".into()),
+            id: None,
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        run_reminders_blocking(move || native_eventkit::move_task(task_id, list_id)).await
     }
 }
 

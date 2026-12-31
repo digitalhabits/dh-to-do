@@ -18,7 +18,7 @@
  * installed, so the file and the lockfile can never disagree.
  */
 import { createRequire } from "node:module";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,11 +38,13 @@ const SOURCES = [
   require.resolve("trix/dist/trix.esm.min.js.map"),
 ];
 
-/** Every public directory that serves `/vendor/trix.esm.min.js`. */
-const TARGETS = [
-  join(root, "public", "vendor"),
-  join(root, "apps", "todo", "public", "vendor"),
-];
+/**
+ * Every public directory that serves `/vendor/trix.esm.min.js`. The public
+ * copy of To-Do has no Calendar app, and must get no folder for one.
+ */
+const TARGETS = [root, join(root, "apps", "todo"), join(root, "apps", "calendar")]
+  .filter((app) => existsSync(app))
+  .map((app) => join(app, "public", "vendor"));
 
 for (const dir of TARGETS) {
   mkdirSync(dir, { recursive: true });

@@ -36,6 +36,7 @@ import {
 } from "./basecamp-todos";
 import { todoDb } from "./db-driver";
 import { setTaskAssignees } from "./people-store";
+import { writeSettledTask } from "./sync-write";
 import { randomUUID } from "./uuid";
 
 type Row = Record<string, unknown>;
@@ -122,16 +123,11 @@ export async function reconcileSteps(
         await setBasecampStepCompletion(conn, projectId, bcId, Boolean(done.value));
       }
       if (text.push || done.push || text.pull || done.pull || baseText === null) {
-        await todoDb().query(
-          `UPDATE todo_tasks SET text = $1, completed = $2,
-             completed_at = CASE WHEN $2 AND NOT completed THEN NOW()
-                                 WHEN NOT $2 THEN NULL
-                                 ELSE completed_at END,
-             basecamp_base_text = $1, basecamp_base_completed = $2,
-             updated_at = CASE WHEN $3 THEN NOW() ELSE updated_at END
-           WHERE id = $4`,
-          [text.value, Boolean(done.value), text.pull || done.pull, row.id]
-        );
+        const settled = { text: text.value as string, done: Boolean(done.value) };
+        await writeSettledTask(row, settled, {
+          stamp: text.pull || done.pull ? new Date().toISOString() : null,
+          own: { basecamp_base_text: settled.text, basecamp_base_completed: settled.done },
+        });
       }
       if (text.push || done.push) pushed = true;
       if (text.pull || done.pull) pulled = true;
@@ -576,27 +572,18 @@ async function syncLinkedTask(
       sync finds the rewrite on the remote side alone and pulls it in
       once. One quiet convergence rather than two sides arguing.
     */
-    await todoDb().query(
-      `UPDATE todo_tasks SET text = $1, completed = $2, notes_html = $3,
-         due_on = $7,
-         completed_at = CASE WHEN $2 AND NOT completed THEN NOW()
-                             WHEN NOT $2 THEN NULL
-                             ELSE completed_at END,
-         updated_at = CASE WHEN $4 THEN $5 ELSE updated_at END,
-         basecamp_base_text = $1,
-         basecamp_base_notes = $3,
-         basecamp_base_completed = $2,
-         basecamp_base_due_on = $7
-       WHERE id = $6`,
-      [
-        settledText,
-        settledCompleted,
-        settledNotes,
-        wantsLocalWrite,
-        remoteUpdatedAt,
-        task.id,
-        settledDue,
-      ]
+    await writeSettledTask(
+      task,
+      { text: settledText, done: settledCompleted, notesHtml: settledNotes, due: settledDue },
+      {
+        stamp: wantsLocalWrite ? remoteUpdatedAt.toISOString() : null,
+        own: {
+          basecamp_base_text: settledText,
+          basecamp_base_notes: settledNotes,
+          basecamp_base_completed: settledCompleted,
+          basecamp_base_due_on: settledDue,
+        },
+      }
     );
 
     // Basecamp's people are the newer: they come to the board. The

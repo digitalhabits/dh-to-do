@@ -28,31 +28,12 @@
   min-height: 0;
 }
 
-/* With no footer, DONE is the last row of the window. This room keeps it
-   off the window's bottom edge. Focus mode draws no footer; elsewhere the
-   footer is hidden (below). */
+/* DONE is the last row of the window. This room keeps it off the window's
+   bottom edge. */
 .todo-shell.focus-mode #normal-mode,
-.todo-shell #normal-mode:has(.footer) {
+.todo-shell #normal-mode.is-own-window {
   box-sizing: border-box;
   padding-bottom: 10px;
-}
-
-/* "Made with ♥ by digitalhabits.org" only on the welcome screen, which
-   lifts it above itself (welcome-screen.css). In the app it was clutter. */
-.todo-shell #normal-mode .footer {
-  display: none;
-}
-
-html.todo-welcome-open .todo-shell #normal-mode .footer {
-  display: flex;
-}
-
-/* The footer sits at the bottom of the shell, not the viewport. Needs the
-   #normal-mode ancestor to outrank the ported fixed-position rule. */
-.todo-shell #normal-mode .footer {
-  position: static;
-  flex-shrink: 0;
-  padding: 8px 8px 10px;
 }
 
 /* Add-task row.

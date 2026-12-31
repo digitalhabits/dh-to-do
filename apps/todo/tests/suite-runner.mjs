@@ -25,6 +25,19 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const appDir = path.resolve(here, "..");
 
 /**
+ * How a suite's process is started, and how long it may take.
+ *
+ * Node can stop for good on its way out: `process.exit` waits for V8's
+ * background threads, and one of them can wait for the main one. A suite
+ * that had passed then never ended, and the run with it: 18 of 939 runs of
+ * one suite (Node 26.8, 2026-12-25), and none of 1,511 with this flag, which
+ * does that work on the main thread. The time limit is for any other suite
+ * that does not end: it fails, by its name.
+ */
+const NODE_FLAGS = ["--single-threaded"];
+const SUITE_LIMIT_MS = 5 * 60_000;
+
+/**
  * Run every `*.test.mjs` in `dir` whose name starts with one of `only`
  * (all of them when `only` is empty), and exit with 1 if one fails.
  *
@@ -90,7 +103,7 @@ export async function runSuites({ dir, only = [], flavour }) {
     });
 
     return new Promise((resolve) => {
-      const child = spawn(process.execPath, [bundle], {
+      const child = spawn(process.execPath, [...NODE_FLAGS, bundle], {
         stdio: ["ignore", "pipe", "pipe"],
         // The bundle sits in a temp directory; this is where its externals are.
         env: { ...process.env, NODE_PATH: path.join(appDir, "node_modules") },
@@ -98,9 +111,14 @@ export async function runSuites({ dir, only = [], flavour }) {
       const chunks = [];
       child.stdout.on("data", (c) => chunks.push(c));
       child.stderr.on("data", (c) => chunks.push(c));
-      child.on("close", (code) =>
-        resolve({ ok: code === 0, output: Buffer.concat(chunks).toString("utf8") })
-      );
+      const limit = setTimeout(() => {
+        chunks.push(Buffer.from(`\nFAIL  the suite did not end in ${SUITE_LIMIT_MS / 60_000} minutes\n`));
+        child.kill("SIGKILL");
+      }, SUITE_LIMIT_MS);
+      child.on("close", (code) => {
+        clearTimeout(limit);
+        resolve({ ok: code === 0, output: Buffer.concat(chunks).toString("utf8") });
+      });
     });
   }
 

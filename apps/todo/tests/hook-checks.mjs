@@ -916,6 +916,115 @@ const baseTask = (id, extra = {}) => ({
   ...extra,
 });
 
+/** A task and its reminder in two linked lists: nothing is deleted. */
+async function remindersMoved() {
+  const { syncRemindersList } = await import("@/lib/todo/reminders-sync");
+  const reminder = (id, name) => ({ id, name, completed: false, dueOn: null });
+  const lists = [
+    { id: "L1", name: "Home", remindersListId: "rem-home" },
+    { id: "L3", name: "Garden", remindersListId: "rem-garden" },
+    { id: "L4", name: "Old", remindersListId: null },
+  ];
+  const tasks = [
+    baseTask("rake", { remindersId: "x-rake", listId: "L1", text: "Rake", notesHtml: "<p>behind the shed</p>" }),
+    baseTask("sweep", { remindersId: "x-sweep", listId: "L1", text: "Sweep" }),
+  ];
+  let remote = {};
+  window.__TAURI__ = {
+    core: {
+      invoke: async (command, args) => {
+        if (command !== "fetch_reminders_tasks") return null;
+        if (!remote[args.listId]) throw new Error("no such list");
+        return remote[args.listId];
+      },
+    },
+    event: { listen: async () => () => {} },
+  };
+  const run = async (list, given = tasks) => {
+    const writes = [];
+    const api = async (path, method, body) => {
+      writes.push(`${method} ${body ? `${body.id ?? body.remindersId}>${body.listId ?? ""}` : path.split("id=")[1]}`);
+      return { task: { id: "new" } };
+    };
+    const failed = await syncRemindersList(list, given.filter((t) => t.listId === list.id), { api, board: { lists, tasks: given } }).then(() => "", (err) => err.message);
+    return { writes: writes.join(), failed };
+  };
+  remote = { "rem-home": [], "rem-garden": [reminder("x-rake", "Rake")] };
+  let out = await run(lists[0]);
+  check("a reminder that is in another linked list takes its task there", out.writes === "PATCH rake>L3,DELETE sweep", out.writes);
+  out = await run(lists[1]);
+  check("the other list's sync takes the same task, and makes no copy", out.writes === "PATCH rake>L3", out.writes);
+  remote = { "rem-home": [] };
+  out = await run(lists[0]);
+  check("if the other list cannot be read, nothing is removed", out.writes === "" && out.failed === "no such list", JSON.stringify(out));
+  // A task left on a list that is not linked any more is not taken from it.
+  remote = { "rem-home": [], "rem-garden": [reminder("x-old", "Prune")] };
+  out = await run(lists[1], [baseTask("old", { remindersId: "x-old", listId: "L4" })]);
+  check("a list that was unlinked keeps its tasks", out.writes === "POST x-old>L3", out.writes);
+}
+
+/** Both sides against what they last agreed on, and the limit on removals. */
+async function remindersSettled() {
+  const { syncRemindersList } = await import("@/lib/todo/reminders-sync");
+  localStorage.removeItem("redd-todo-reminders-base");
+  const reminder = (id, name, extra = {}) => ({ id, name, completed: false, dueOn: null, ...extra });
+  const list = { id: "L1", name: "Home", remindersListId: "rem-home" };
+  let remote = [reminder("x-rake", "Rake"), reminder("x-sweep", "Sweep")];
+  let refuse = false;
+  const sent = [];
+  window.__TAURI__ = {
+    core: {
+      invoke: async (command, args) => {
+        if (command === "fetch_reminders_tasks") return remote.map((r) => ({ ...r }));
+        if (refuse) throw new Error("read only");
+        sent.push(`${command} ${args.taskId} ${args.title ?? args.completed ?? args.dueOn}`);
+        remote = remote.map((r) =>
+          r.id !== args.taskId ? r : { ...r, ...(args.title ? { name: args.title } : {}), ...("dueOn" in args ? { dueOn: args.dueOn } : {}) }
+        );
+        return null;
+      },
+    },
+    event: { listen: async () => () => {} },
+  };
+  const run = async (tasks, options = {}) => {
+    const writes = [];
+    sent.length = 0;
+    const api = async (path, method, body) => {
+      writes.push(`${method} ${body ? JSON.stringify(body) : path.split("id=")[1]}`);
+      return { task: { id: "new" } };
+    };
+    const result = await syncRemindersList(list, tasks, { api, ...options }).catch((err) => ({ error: err.message }));
+    return { writes: writes.join(), sent: sent.join(), result };
+  };
+  const rake = (extra = {}) => baseTask("rake", { remindersId: "x-rake", text: "Rake", ...extra });
+  const sweep = (extra = {}) => baseTask("sweep", { remindersId: "x-sweep", text: "Sweep", ...extra });
+
+  let out = await run([rake({ text: "Rake here" }), sweep()]);
+  check("with no record, Reminders wins", out.writes === 'PATCH {"id":"rake","text":"Rake"}' && out.sent === "", JSON.stringify(out));
+  refuse = true;
+  out = await run([rake({ text: "Rake the lawn" }), sweep()]);
+  check("a change that Reminders refuses is kept here, and the sync says it failed", out.writes === "" && out.result.error === "read only", JSON.stringify(out));
+  refuse = false;
+  remote[0].dueOn = "2026-05-01";
+  out = await run([rake({ text: "Rake the lawn" }), sweep()]);
+  check(
+    "the next sync sends it, and takes the day that was changed in Reminders",
+    out.sent === "update_reminders_title x-rake Rake the lawn" && out.writes === 'PATCH {"id":"rake","dueOn":"2026-05-01"}',
+    JSON.stringify(out)
+  );
+  remote[0].name = "Rake twice";
+  out = await run([rake({ text: "Rake the lawn", dueOn: "2026-05-01" }), sweep()]);
+  check("a change in Reminders comes in", out.sent === "" && out.writes === 'PATCH {"id":"rake","text":"Rake twice"}', JSON.stringify(out));
+
+  remote = [];
+  const many = Array.from({ length: 6 }, (_, i) => baseTask(`t${i}`, { remindersId: `x-${i}` }));
+  out = await run(many);
+  check("many tasks gone from Reminders: nothing is removed before the person is asked", out.writes === "" && out.result.needsConfirm?.count === 6, JSON.stringify(out));
+  out = await run(many, { confirmRemovals: true });
+  check("on a yes they are removed", out.result.removed === 6);
+  localStorage.removeItem("redd-todo-reminders-base");
+}
+
 async function taskActions() {
   const React = await import("react");
   const { useTaskActions } = await import("@/components/todo/use-task-actions");
@@ -924,11 +1033,18 @@ async function taskActions() {
   const toasts = [];
   toastSink.push = (t) => toasts.push(t);
   const commands = [];
+  let refuseMove = false;
+  let refuseDelete = false;
   window.__TAURI__ = {
     core: {
       invoke: async (command, args) => {
         commands.push({ command, args });
-        return command === "create_reminders_task" ? { id: "rem-9" } : null;
+        if (command === "move_reminders_task") {
+          if (refuseMove) throw new Error("command move_reminders_task not found");
+          return { id: args.taskId };
+        }
+        if (command === "delete_reminders_task" && refuseDelete) throw new Error("Reminder not found");
+        return command === "create_reminders_task" ? { id: refuseDelete ? "rem-10" : "rem-9" } : null;
       },
     },
     event: { listen: async () => () => {} },
@@ -936,6 +1052,7 @@ async function taskActions() {
   const lists = [
     { id: "L1", name: "Home", remindersListId: "rem-list" },
     { id: "L2", name: "Work", remindersListId: null },
+    { id: "L3", name: "Garden", remindersListId: "rem-garden" },
   ];
   const seed = [
     baseTask("a", { isToday: true, position: 1 }),
@@ -984,7 +1101,8 @@ async function taskActions() {
       assigneeFilterIds: [],
       assigneeFilterPeople: [],
       makerKeys: ["maker-1"],
-      pushReminders: (fn) => void fn(),
+      // As use-sync does: an error is left to the next sync.
+      pushReminders: (fn) => void fn().catch(() => {}),
       focusChannelRef: { current: null },
       registerUndo: (restore) => undos.push({ label: null, restore }),
       showUndo: (label, restore) => undos.push({ label, restore }),
@@ -1030,6 +1148,37 @@ async function taskActions() {
   await r().mutateTask("c", { listId: "L1" });
   check("a task moved onto a linked list gets a reminder", await until(() => task("c")?.remindersId === "rem-9"), JSON.stringify(task("c")));
   check("and the reminder's id is saved", writes("PATCH").some((c) => c.body.id === "c" && c.body.remindersId === "rem-9"));
+  // Between two linked lists its reminder goes with it.
+  const did = () => commands.map((c) => `${c.command} ${c.args.taskId ?? ""}>${c.args.listId ?? ""}`).join();
+  commands.length = 0;
+  await r().mutateTask("r", { listId: "L3" });
+  check("a task moved between two linked lists takes its reminder along", await until(() => did() === "move_reminders_task rem-r>rem-garden"), did());
+  check("which it keeps", await until(() => task("r")?.listId === "L3" && task("r").remindersId === "rem-r"));
+  // An app without that command, or a Reminders account that refuses.
+  commands.length = 0;
+  refuseMove = true;
+  await r().mutateTask("r", { listId: "L1" });
+  check("if the reminder cannot move, the task gets a new one", await until(() => task("r")?.remindersId === "rem-9"), did());
+  check(
+    "and the old one goes, after the new one is there",
+    did() === "move_reminders_task rem-r>rem-list,create_reminders_task >rem-list,update_reminders_status rem-9>,delete_reminders_task rem-r>",
+    did()
+  );
+  commands.length = 0;
+  await r().mutateTask("r", { listId: "L2" });
+  check("onto a list that is not linked, the reminder goes and the task has none", await until(() => task("r")?.remindersId === null) && did() === "delete_reminders_task rem-9>", did());
+  await r().mutateTask("r", { listId: "L1" });
+  check("and back on a linked list it has one again", await until(() => task("r")?.remindersId === "rem-9"), did());
+  // Its reminder was deleted in the Reminders app: no move, and no delete.
+  refuseDelete = true;
+  await r().mutateTask("r", { listId: "L3" });
+  check("a task whose old reminder is gone gets the new one's id", await until(() => task("r")?.remindersId === "rem-10"), did());
+  // Moved off the linked lists where Reminders was not heard, and back here.
+  await r().mutateTask("b", { listId: "L2", remindersId: "rem-old" });
+  await until(() => task("b")?.remindersId === "rem-old" && task("b").listId === "L2");
+  await r().mutateTask("b", { listId: "L1" });
+  check("an old id from a list that is not linked is not kept", await until(() => task("b")?.remindersId === "rem-10"), JSON.stringify(task("b")));
+  refuseDelete = false;
   // A write that fails reads the board again.
   gate.fail = (path, method) => method === "PATCH";
   toasts.length = 0;
@@ -2369,7 +2518,6 @@ async function calendarCard() {
     const out = useCalendarCard({
       calendarCardState,
       state,
-      zoom: args.zoom,
       duePopoverTaskId: null,
       openMenuTaskId: null,
       openListPickerTaskId: null,
@@ -2378,7 +2526,7 @@ async function calendarCard() {
       openNotesTaskId: null,
     });
     return { ...out, ...calendarCardState, setState };
-  }, { view: "plan", zoom: 100 });
+  }, { view: "plan" });
   const r = () => hook.result();
   const anchor = { left: 100, top: 200, bottom: 220 };
   flushed(() => r().openCalendarNewTask({ date: "2026-10-01" }));
@@ -2414,10 +2562,10 @@ async function calendarCard() {
   flushed(() => r().openCalendarTask("b", anchor));
 
   // Escape: not while the card is busy, nor while one of its menus is up.
-  hook.rerender({ view: "plan", zoom: 100, editingTaskId: "b" });
+  hook.rerender({ view: "plan", editingTaskId: "b" });
   flushed(() => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })));
   check("Escape leaves a card whose words are being written", r().calendarCard?.taskId === "b");
-  hook.rerender({ view: "plan", zoom: 100 });
+  hook.rerender({ view: "plan" });
   const menu = document.createElement("div");
   menu.className = "todo-menu-portal-root";
   document.body.appendChild(menu);
@@ -2436,11 +2584,11 @@ async function calendarCard() {
 
   // Leaving the Calendar puts both away.
   flushed(() => r().openCalendarTask("b", anchor));
-  hook.rerender({ view: "lists", zoom: 100 });
+  hook.rerender({ view: "lists" });
   check("leaving the Calendar puts the card away", await until(() => r().calendarCard === null));
   flushed(() => r().openCalendarNewTask({ date: "2026-10-03" }));
-  hook.rerender({ view: "plan", zoom: 100 });
-  hook.rerender({ view: "lists", zoom: 100 });
+  hook.rerender({ view: "plan" });
+  hook.rerender({ view: "lists" });
   check("and the box", await until(() => r().calendarNew === null));
 
   // Where the card stands: under the task, or over it low in the window,
@@ -2453,15 +2601,41 @@ async function calendarCard() {
   check("under the task, 420 wide", under.top === 230 && under.left === 100 && under.width === 420, JSON.stringify(under));
   const over = r().calendarPopoverPlace({ left: 900, top: 700, bottom: 720 });
   check("over it when it is low, and inside the window", over.bottom === 110 && over.left === 1000 - 420 - 12, JSON.stringify(over));
-  hook.rerender({ view: "lists", zoom: 200 });
-  const zoomed = r().calendarPopoverPlace({ left: 100, top: 200, bottom: 220 });
+  // The zoom comes from the Calendar's box, and web views measure a zoomed
+  // box in one of two ways. The box here is 500 wide by its style, at 200%.
+  const boxOf = (styled, rect) => {
+    Object.defineProperty(plan, "offsetWidth", { configurable: true, value: styled });
+    plan.getBoundingClientRect = () => ({ ...rect, width: rect.right - rect.left });
+  };
+  const shell = document.createElement("div");
+  shell.className = "todo-shell";
+  document.body.appendChild(shell);
+  shell.appendChild(plan);
+  const at = { left: 100, top: 200, bottom: 220 };
+  const atRight = { left: 900, top: 200, bottom: 220 };
+  // The planner's zoom, which no variable says.
+  boxOf(500, { left: 0, right: 1000 });
+  const zoomed = r().calendarPopoverPlace(at);
   check("in the zoomed shell's pixels", zoomed.left === 50 && zoomed.top === 120, JSON.stringify(zoomed));
+  // The To-Do app's zoom, in a web view that measures in the window's pixels.
+  shell.style.setProperty("--todo-zoom", "2");
+  const both = r().calendarPopoverPlace(at);
+  check("the zoom is not counted twice when the shell says it too", both.left === 50 && both.top === 120, JSON.stringify(both));
+  const right = r().calendarPopoverPlace(atRight);
+  check("and the card stays in the box", right.left === 500 - 420 - 12, JSON.stringify(right));
+  // The same, in a web view that measures in unzoomed pixels.
+  boxOf(500, { left: 0, right: 500 });
+  const unzoomed = r().calendarPopoverPlace(at);
+  check("nor lost when the web view measures without it", unzoomed.left === 50 && unzoomed.top === 120, JSON.stringify(unzoomed));
+  const unzoomedRight = r().calendarPopoverPlace(atRight);
+  check("and the card stays in the box there too", unzoomedRight.left === 500 - 420 - 12 && unzoomedRight.width === 420, JSON.stringify(unzoomedRight));
+  shell.style.removeProperty("--todo-zoom");
+  boxOf(0, { left: 0, right: 0 });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 300 });
-  hook.rerender({ view: "lists", zoom: 100 });
   check("a narrow window: the card is its width less a margin", r().calendarPopoverPlace({ left: 0, top: 0, bottom: 10 }).width === 276);
   Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: h });
-  plan.remove();
+  shell.remove();
   hook.unmount();
 }
 
@@ -2747,6 +2921,8 @@ export async function hookChecks() {
   await integrationStatus();
   await sync();
   await remindersSync();
+  await remindersMoved();
+  await remindersSettled();
   await listDialog();
   await taskActions();
   await taskFlight();

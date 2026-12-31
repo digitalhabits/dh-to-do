@@ -10,14 +10,23 @@ use base64::Engine as _;
 /// entry, one for each service.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod vault {
-  const SERVICE: &str = "Digital Habits To-Do";
-
-  pub fn read(_app: &tauri::AppHandle, name: &str) -> Option<String> {
-    keyring::Entry::new(SERVICE, name).ok()?.get_password().ok()
+  /// The demo app (tauri.demo.conf.json) has entries of its own. With the
+  /// same entries it showed the real accounts, and a sync in the demo
+  /// could write the invented board into them.
+  fn service(app: &tauri::AppHandle) -> &'static str {
+    if crate::demo::is_demo(app) {
+      "Digital Habits To-Do (Demo)"
+    } else {
+      "Digital Habits To-Do"
+    }
   }
 
-  pub fn write(_app: &tauri::AppHandle, name: &str, value: &str) -> Result<(), String> {
-    keyring::Entry::new(SERVICE, name)
+  pub fn read(app: &tauri::AppHandle, name: &str) -> Option<String> {
+    keyring::Entry::new(service(app), name).ok()?.get_password().ok()
+  }
+
+  pub fn write(app: &tauri::AppHandle, name: &str, value: &str) -> Result<(), String> {
+    keyring::Entry::new(service(app), name)
       .and_then(|entry| entry.set_password(value))
       .map_err(|e| format!("The sign-in could not be kept: {e}"))
   }

@@ -21,11 +21,11 @@ import {
 import {
   renderAddTask,
   renderDonePile,
-  renderFooter,
   renderPlanner,
   renderTaskList,
 } from "@/components/todo/todo-task-area";
 import { AddTaskComposer } from "@/components/todo/AddTaskComposer";
+import { newTaskAssigneeIds } from "@/components/todo/new-task-people";
 import { renderTask } from "@/components/todo/todo-task-card";
 import { resolveBasecampImage } from "@/lib/todo/basecamp-image";
 import { renderNotesOverlay } from "@/components/todo/todo-task-overlay";
@@ -141,6 +141,7 @@ export function TodoPage(props: TodoPageProps) {
       ) : null}
       <div
         id="normal-mode"
+        className={m.standalone && !m.calendarOnly ? "is-own-window" : undefined}
         inert={detailsReplaceList}
         aria-hidden={detailsReplaceList || undefined}
         /* With details beside the list, a click on the list's empty space
@@ -185,6 +186,7 @@ export function TodoPage(props: TodoPageProps) {
                     setEmbedAdded((ids) => [...ids, id]);
                     composer.onAdded(id);
                   }}
+                  defaultAssigneeIds={newTaskAssigneeIds(m)}
                   uploadImageForList={m.uploaderForList}
                   resolveImageSrc={resolveBasecampImage}
                   people={m.state.people}
@@ -236,7 +238,6 @@ export function TodoPage(props: TodoPageProps) {
 
         {/* The line belongs to the store app. Inside the planner the board is
             one tab of the user's own tool, and it says nothing there. */}
-        {m.calendarOnly ? null : renderFooter(m)}
         </>
         )}
       </div>

@@ -12,12 +12,31 @@
  * changes on), and what `start` returns when it closes.
  */
 
+import type { CalendarSeries, ReadCalendarSeriesInput } from "@/lib/todo/calendar-recurrence";
 import * as React from "react";
 
-import type { CalendarFeed, CalendarSource, PickableAccount } from "@/lib/todo/calendar-types";
+import type {
+  CalendarEventDefaults,
+  CalendarInvitee,
+  CreateCalendarEventInput,
+  DeleteCalendarEventInput,
+  SetCalendarEventMarkInput,
+  UpdateCalendarEventInput,
+} from "@/lib/todo/calendar-events";
+import type {
+  CalendarBoardEvent,
+  CalendarFeed,
+  CalendarSource,
+  PickableAccount,
+} from "@/lib/todo/calendar-types";
 
 /** What a host adds to the calendar script's own options. */
 export type TodoPlanHostOptions = {
+  /**
+   * Whose tasks show is picked in the Lists menu, not by a row of faces in
+   * the bar. The Calendar app sets it: the faces took too much of its bar.
+   */
+  peopleInListsMenu?: boolean;
   /** The accounts and calendars the picker offers. Left out: pasted addresses. */
   onListCalendarChoices?: () => Promise<PickableAccount[]>;
   /** The events of the calendars given, read by the host. */
@@ -25,6 +44,38 @@ export type TodoPlanHostOptions = {
     sources: CalendarSource[],
     options?: { full?: boolean }
   ) => Promise<CalendarFeed[]>;
+  /**
+   * The events of the calendars given that have the words, of all years: the
+   * search of the bar. Left out, the search finds what the board has.
+   */
+  onSearchCalendarEvents?: (sources: CalendarSource[], query: string) => Promise<CalendarFeed[]>;
+  /** Create an event on a connected calendar. */
+  onCreateCalendarEvent?: (input: CreateCalendarEventInput) => Promise<CalendarBoardEvent>;
+  /** Update an existing event on a connected calendar. */
+  onUpdateCalendarEvent?: (input: UpdateCalendarEventInput) => Promise<CalendarBoardEvent>;
+  /** Delete an existing event from a connected calendar. */
+  onDeleteCalendarEvent?: (input: DeleteCalendarEventInput) => Promise<void>;
+  /** Set or clear the reader's own Months mark, on their copy only. */
+  onSetCalendarEventMark?: (input: SetCalendarEventMarkInput) => Promise<void>;
+  /** The rule and the first event of a repeating event's series. */
+  onReadCalendarSeries?: (input: ReadCalendarSeriesInput) => Promise<CalendarSeries>;
+  /**
+   * People to suggest as guests for the words typed in the event box (the
+   * Planner: its CRM contacts). The guests of the events on the board are
+   * suggested in every host.
+   */
+  onSuggestInvitees?: (query: string) => Promise<CalendarInvitee[]>;
+  /** Optional host defaults: signed-in email, default calendar, and standing meeting link. */
+  onLoadCalendarDefaults?: () => Promise<CalendarEventDefaults | null>;
+  /** Start Google sign-in with Calendar scope (used by standalone To-Do). */
+  onConnectGoogleCalendar?: () => Promise<void>;
+  /**
+   * Sign one Google account in again, for a team calendar the server can no
+   * longer read ("Google is not connected"). Opens the sign-in in the browser.
+   */
+  onReconnectGoogleAccount?: (email: string) => Promise<void>;
+  /** The words on that button in the calendar picker: a string, or the words in each language. */
+  connectGoogleCalendarLabel?: string | { en: string; da?: string };
   /** What the board draws besides calendars, each with a name and whether it is on. */
   boardSources?: { id: string; name: string; detail?: string; colour?: string; shown?: boolean }[];
   /** The reader turned one of those on or off. */

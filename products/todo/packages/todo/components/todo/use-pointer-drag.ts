@@ -338,12 +338,14 @@ export function usePointerDrag({
     finishGroupDrag,
     finishPersonDrag,
   });
-  finishDragRef.current = {
-    finishTaskDrag,
-    finishTabDrag,
-    finishGroupDrag,
-    finishPersonDrag,
-  };
+  React.useInsertionEffect(() => {
+    finishDragRef.current = {
+      finishTaskDrag,
+      finishTabDrag,
+      finishGroupDrag,
+      finishPersonDrag,
+    };
+  });
 
   // Pointer-drag: window-level move/up so drags survive leaving the row.
   React.useEffect(() => {

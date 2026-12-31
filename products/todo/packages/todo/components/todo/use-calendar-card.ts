@@ -1,5 +1,6 @@
 "use client";
 
+import { calendarBoxEdges, calendarZoom } from "@/lib/todo/calendar-box";
 import * as React from "react";
 
 import type {
@@ -33,6 +34,15 @@ export function useCalendarCardState({ view }: { view: TodoView }) {
    * its card, the same card a click opens.
    */
   const [calendarDay, setCalendarDay] = React.useState<CalendarDayRequest | null>(null);
+  /**
+   * The add-task box at the foot of the day's list is in use: the list stays
+   * when the pointer leaves it, and another day's list does not take its
+   * place. Off again when the list goes.
+   */
+  const [calendarDayAdding, setCalendarDayAdding] = React.useState(false);
+  React.useEffect(() => {
+    if (!calendarDay) setCalendarDayAdding(false);
+  }, [calendarDay]);
   React.useEffect(() => {
     if (view !== "plan") {
       setCalendarCard(null);
@@ -49,6 +59,8 @@ export function useCalendarCardState({ view }: { view: TodoView }) {
     setCalendarNew,
     calendarDay,
     setCalendarDay,
+    calendarDayAdding,
+    setCalendarDayAdding,
   };
 }
 
@@ -76,23 +88,24 @@ function swallowPressOnCalendar(): void {
 export function useCalendarCard({
   calendarCardState,
   state,
-  zoom,
   duePopoverTaskId,
   openMenuTaskId,
   openListPickerTaskId,
   openAssignTaskId,
   editingTaskId,
   openNotesTaskId,
+  removeTask,
 }: {
   calendarCardState: ReturnType<typeof useCalendarCardState>;
   state: TodoState;
-  zoom: number;
   duePopoverTaskId: string | null;
   openMenuTaskId: string | null;
   openListPickerTaskId: string | null;
   openAssignTaskId: string | null;
   editingTaskId: string | null;
   openNotesTaskId: string | null;
+  /** The board's delete, with its Undo. */
+  removeTask: (taskId: string) => Promise<void> | void;
 }) {
   const {
     calendarCard,
@@ -102,20 +115,32 @@ export function useCalendarCard({
     setCalendarNew,
     calendarDay,
     setCalendarDay,
+    calendarDayAdding,
   } = calendarCardState;
   // The card over the Calendar goes away on a press on the Calendar or on the
   // top bar, and on Escape when nothing of the card's own is open. A menu of
   // the card is drawn outside the card, on the page, so a press there stays.
+  // A task being written in a day's list keeps the list too.
   const cardBusy = Boolean(
     duePopoverTaskId || openMenuTaskId || openListPickerTaskId || openAssignTaskId ||
-      editingTaskId || openNotesTaskId
+      editingTaskId || openNotesTaskId || calendarDayAdding
   );
   const cardBusyRef = React.useRef(cardBusy);
-  cardBusyRef.current = cardBusy;
+  React.useInsertionEffect(() => {
+    cardBusyRef.current = cardBusy;
+  });
   const calendarCardRef = React.useRef(calendarCard);
-  calendarCardRef.current = calendarCard;
+  React.useInsertionEffect(() => {
+    calendarCardRef.current = calendarCard;
+  });
   const calendarNewRef = React.useRef(calendarNew);
-  calendarNewRef.current = calendarNew;
+  React.useInsertionEffect(() => {
+    calendarNewRef.current = calendarNew;
+  });
+  const removeTaskRef = React.useRef(removeTask);
+  React.useInsertionEffect(() => {
+    removeTaskRef.current = removeTask;
+  });
   React.useEffect(() => {
     if (!calendarCard && !calendarNew && !calendarDay) return;
     const close = () => {
@@ -140,11 +165,21 @@ export function useCalendarCard({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || cardBusyRef.current) return;
+      const deletes = e.key === "Delete" || e.key === "Backspace";
+      if ((e.key !== "Escape" && !deletes) || cardBusyRef.current) return;
       // A menu of the card or of the add-task box is drawn on the page.
       // Escape is for that menu first.
       if (document.querySelector(".todo-menu-portal-root, .assign-menu-portal-root")) return;
-      close();
+      if (!deletes) return close();
+      // Delete or Backspace: the task whose card is up is deleted, as a
+      // picked event is. Not with a modifier key, and not while the keys
+      // are for words in a box.
+      const typing = document.activeElement as HTMLElement | null;
+      const inWords = typing && (typing.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(typing.tagName));
+      if (!calendarCard || inWords || e.metaKey || e.ctrlKey || e.altKey) return;
+      e.preventDefault();
+      void removeTaskRef.current(calendarCard.taskId);
+      setCalendarCard(null);
     };
     // The Calendar opened a card of its own (a Roadmap entry's): one card
     // at a time. The press that opened it never reaches the document.
@@ -185,19 +220,34 @@ export function useCalendarCard({
    */
   function calendarPopoverPlace(
     at: CalendarTaskAnchor,
-    topRoom = 0
+    topRoom = 0,
+    /** Keep it inside the window: for a box whose inside scrolls. */
+    fit = false
   ): React.CSSProperties {
-    const scale = zoom / 100;
-    const winW = window.innerWidth / scale;
+    // The zoom the Calendar is drawn at, measured: in the Planner it is the
+    // Planner's zoom, not the To-Do app's own. With the To-Do zoom the card
+    // stood away from its task at every Planner zoom but 100%.
+    const scale = calendarZoom();
+    // Inside the Calendar's own box: beside other tiles it is narrower
+    // than the window.
+    const edges = calendarBoxEdges();
+    const boxLeft = edges.left / scale;
+    const boxRight = edges.right / scale;
     const winH = window.innerHeight / scale;
     const anchor = { left: at.left / scale, top: at.top / scale, bottom: at.bottom / scale };
-    const width = Math.min(420, winW - 24);
-    const left = Math.min(Math.max(anchor.left, 12), winW - width - 12);
+    const width = Math.min(420, boxRight - boxLeft - 24);
+    const left = Math.max(Math.min(anchor.left, boxRight - width - 12), boxLeft + 12);
     // Under the place, or over it when the place is low in the window.
     const below = anchor.bottom < winH * 0.62;
+    // With `fit`, no higher than the room on its side, less a margin, and
+    // no higher than the CSS cap. A list of a day's tasks ran out of the
+    // window, and its last tasks could not be scrolled to: the list's
+    // scroll box went on under the window's edge.
+    const room = below ? winH - (anchor.bottom + 10 - topRoom) - 12 : anchor.top - 10 - 12;
+    const maxHeight = fit ? { maxHeight: Math.max(160, Math.min(room, winH * 0.7, 640)) } : {};
     return below
-      ? { left, width, top: anchor.bottom + 10 - topRoom }
-      : { left, width, bottom: winH - anchor.top + 10 };
+      ? { left, width, top: anchor.bottom + 10 - topRoom, ...maxHeight }
+      : { left, width, bottom: winH - anchor.top + 10, ...maxHeight };
   }
 
   function openCalendarTask(taskId: string, anchor: CalendarTaskAnchor) {
@@ -218,8 +268,9 @@ export function useCalendarCard({
 
   /** From the calendar script: the pointer rests on a task in the week. */
   function openCalendarDay(request: CalendarDayRequest) {
-    // An open card or add-task box is the reader's work: it stays.
-    if (calendarCardRef.current || calendarNewRef.current) return;
+    // An open card or add-task box is the reader's work: it stays. So is a
+    // task being written in the open day's list.
+    if (calendarCardRef.current || calendarNewRef.current || cardBusyRef.current) return;
     setCalendarDay(request);
   }
 

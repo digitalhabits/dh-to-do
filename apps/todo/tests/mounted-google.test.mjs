@@ -16,8 +16,12 @@ installDom();
 const ACCOUNT = "ana@example.com";
 const TASKS_SCOPE = "https://www.googleapis.com/auth/tasks";
 
+/** Set: runs once while Google takes a change, before it answers. */
+const during = { patch: null };
+
 /** Google, as much of it as this walk asks for. */
 function fakeGoogleFetch(sent) {
+  const titles = { g1: "Buy stamps" };
   const answer = (value) =>
     new Response(JSON.stringify(value), {
       status: 200,
@@ -35,7 +39,7 @@ function fakeGoogleFetch(sent) {
         items: [
           {
             id: "g1",
-            title: "Buy stamps",
+            title: titles.g1,
             status: "needsAction",
             updated: "2026-07-01T09:00:01.000Z",
             position: "1",
@@ -49,6 +53,13 @@ function fakeGoogleFetch(sent) {
           },
         ],
       });
+    }
+    if (url.pathname === "/tasks/v1/lists/glist-1/tasks/g1" && method === "PATCH") {
+      titles.g1 = JSON.parse(init.body).title;
+      const run = during.patch;
+      during.patch = null;
+      await run?.();
+      return answer({ id: "g1", title: titles.g1, status: "needsAction", updated: "2026-07-01T09:00:03.000Z" });
     }
     return answer({ error: { message: "The walk asked for nothing else" } });
   };
@@ -144,4 +155,21 @@ suite(async () => {
     sent.every((line) => line.startsWith("GET ")),
     sent.join(" | ")
   );
+
+  // --- A task edited while its sync talks to Google ----------------------
+  const stamps = () =>
+    page.board.query(
+      "SELECT t.id, t.text, t.due_on, t.completed FROM todo_tasks t JOIN todo_google_tasks g ON g.task_id = t.id WHERE g.google_id = 'g1'"
+    )[0];
+  const id = stamps().id;
+  const edit = (change) => page.call("/api/todo/tasks", "PATCH", { id, ...change });
+  const syncNow = () => page.call("/api/todo/google/sync", "POST", { listId: links[0].list_id });
+  await edit({ text: "Buy two stamps" });
+  during.patch = () => edit({ text: "Buy ten stamps", completed: true });
+  await syncNow();
+  check("the edit is not put back by the end of the sync", stamps().text === "Buy ten stamps" && Boolean(stamps().completed), JSON.stringify(stamps()));
+  let last = null;
+  during.patch = () => (last = "sent");
+  await syncNow();
+  check("the next sync sends it", last === "sent" && stamps().text === "Buy ten stamps", JSON.stringify(stamps()));
 });

@@ -4,6 +4,7 @@ src-tauri/target
 src-tauri/gen/schemas
 for-distribution
 src-tauri/tauri.appstore.temp.conf.json
+src-tauri/tauri.signing.temp.conf.json
 src-tauri/entitlements.mas.temp.plist
 *.provisionprofile
 .env.local

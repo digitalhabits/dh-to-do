@@ -272,8 +272,16 @@ export function useSync({
       confirmRemovals,
     });
     const result = json.result as GoogleSyncAnswer;
-    const ask = result.needsConfirm;
-    if (!ask) return formatSyncCounts(t, label, result);
+    if (!result.needsConfirm) return formatSyncCounts(t, label, result);
+    return askAboutRemovals(service, list, result.needsConfirm);
+  }
+
+  /** The note that asks before many tasks are removed, and the summary line. */
+  function askAboutRemovals(
+    service: TaskService | "reminders",
+    list: TodoList,
+    ask: { count: number; titles: string[] }
+  ): string {
     // One note per list: a later sync puts its note in the place of this one.
     toast.warning(fillText(t(`${service}RemovalsTitle`), { count: ask.count, name: list.name }), {
       id: `${service}-removals-${list.id}`,
@@ -360,6 +368,8 @@ export function useSync({
           {
             // The page's api, which in the desktop app writes to SQLite.
             api,
+            board: { lists: listsRef.current, tasks: tasksRef.current },
+            confirmRemovals: Boolean(opts?.confirmRemovals),
             onProgress: silent
               ? undefined
               : (progress) => {
@@ -375,7 +385,11 @@ export function useSync({
           }
         );
         summaries.push(
-          `${list.name}: ${formatSyncCounts(t, t("remindersShort"), result)}`
+          `${list.name}: ${
+            result.needsConfirm
+              ? askAboutRemovals("reminders", list, result.needsConfirm)
+              : formatSyncCounts(t, t("remindersShort"), result)
+          }`
         );
       }
     }
@@ -676,7 +690,7 @@ export function useSync({
               list,
               // Parents only, as in runSyncForLists.
               tasksRef.current.filter((t) => t.listId === list.id && !t.parentTaskId),
-              { api }
+              { api, board: { lists: listsRef.current, tasks: tasksRef.current } }
             );
           }
         } catch {

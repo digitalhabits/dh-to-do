@@ -21,6 +21,10 @@ export type TaskDraft = {
   assigneeIds: string[];
   /** "YYYY-MM-DD", or null. See TodoTask.dueOn. */
   dueOn: string | null;
+  /** "HH:MM" on that day, for the few tasks with a time. See TodoTask.dueTime. */
+  dueTime?: string | null;
+  /** The time zone of that time. See TodoTask.dueZone. */
+  dueZone?: string | null;
   /** Plain text. It becomes note HTML when the task is made. */
   /** The note as HTML, from the same editor a task's own note uses. */
   notes: string;
@@ -146,7 +150,7 @@ export function formatDueOn(
   if (days === 0) return t("dueToday");
   if (days === 1) return t("dueTomorrow");
   if (days === -1) return t("dueYesterday");
-  const locale = lang === "da" ? "da-DK" : "en-US";
+  const locale = lang === "da" ? "da-DK" : "en-GB";
   return date.toLocaleDateString(locale, {
     weekday: "short",
     month: "short",
@@ -171,7 +175,7 @@ export function formatDueOnShort(
   if (days === 0) return t("dueToday");
   if (days === 1) return t("dueTomorrow");
   if (days === -1) return t("dueYesterday");
-  const locale = lang === "da" ? "da-DK" : "en-US";
+  const locale = lang === "da" ? "da-DK" : "en-GB";
   if (days != null && days > 1 && days < 7) {
     return date.toLocaleDateString(locale, { weekday: "short" });
   }

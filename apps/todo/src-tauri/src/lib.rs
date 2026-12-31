@@ -3,8 +3,6 @@ mod db;
 mod demo;
 mod focus;
 mod google;
-#[cfg(target_os = "linux")]
-mod linux_update;
 #[cfg(target_os = "macos")]
 mod menu;
 mod microsoft;
@@ -13,6 +11,7 @@ mod opener;
 mod reminders;
 mod review;
 mod sign_in;
+mod updates;
 
 use tauri::Manager;
 
@@ -74,9 +73,9 @@ pub fn run() {
         log::warn!("menu: {err}");
       }
 
-      // Linux has no store, so the AppImage updates itself.
-      #[cfg(target_os = "linux")]
-      linux_update::start(app.handle());
+      // The copies that no store updates: Linux, and the Windows download.
+      #[cfg(any(target_os = "linux", all(windows, feature = "direct")))]
+      updates::start(app.handle());
 
       // Deep link fallback from Amplify (reddtodo://oauth-callback?...)
       #[cfg(desktop)]
@@ -124,12 +123,15 @@ pub fn run() {
       microsoft::microsoft_access_token,
       microsoft::microsoft_disconnect,
       review::request_store_review,
+      updates::update_status,
+      updates::install_update,
       reminders::fetch_reminders_lists,
       reminders::fetch_reminders_tasks,
       reminders::update_reminders_status,
       reminders::update_reminders_title,
       reminders::update_reminders_notes,
       reminders::update_reminders_due,
+      reminders::move_reminders_task,
       reminders::delete_reminders_task,
       reminders::create_reminders_task,
       reminders::open_reminders_privacy_settings,
@@ -166,6 +168,11 @@ pub fn run() {
       #[cfg(target_os = "macos")]
       if let tauri::RunEvent::Reopen { .. } = _event {
         focus::show_main_window(_app);
+      }
+      // The last thing that runs: this can end the process.
+      #[cfg(any(target_os = "linux", all(windows, feature = "direct")))]
+      if let tauri::RunEvent::Exit = _event {
+        updates::install_on_exit(_app);
       }
     });
 }

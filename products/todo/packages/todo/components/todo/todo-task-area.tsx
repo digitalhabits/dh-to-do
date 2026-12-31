@@ -12,6 +12,12 @@ import * as React from "react";
 
 import { AddTaskComposer } from "@/components/todo/AddTaskComposer";
 import { BoardViewNudge } from "@/components/todo/BoardViewNudge";
+import { newTaskAssigneeIds } from "@/components/todo/new-task-people";
+import {
+  CalendarTodoCreator,
+  makeTodoOfCalendarEvent,
+  removeTodoMadeEvent,
+} from "@/components/todo/todo-calendar-popover";
 import { TodoPlannerView } from "@/components/todo/TodoPlannerView";
 import { DoneBox, DoneSummary } from "@/components/todo/done-summary";
 import { DoneChevron, HeartIcon } from "@/components/todo/task-icons";
@@ -25,7 +31,7 @@ import { resolveBasecampImage } from "@/lib/todo/basecamp-image";
 import { dayOrderWrites } from "@/lib/todo/board-drop";
 import { groupDoneTasks } from "@/lib/todo/done-groups";
 import { doneTasksShown, searchQueryOf } from "@/lib/todo/search-groups";
-import { columnEnd, dueDatePatch } from "@/lib/todo/task-helpers";
+import { calendarDayPatch, calendarDuePatch, columnEnd } from "@/lib/todo/task-helpers";
 import { type TodoBoardColumn } from "@/lib/todo/types";
 
 export function renderTaskList(m: TodoPageModel) {
@@ -198,6 +204,7 @@ export function renderAddTask(m: TodoPageModel) {
             addedInListViewRef.current = true;
             void addTask("week", draft);
           }}
+          defaultAssigneeIds={newTaskAssigneeIds(m)}
           uploadImageForList={uploaderForList}
           resolveImageSrc={resolveBasecampImage}
           people={state.people}
@@ -322,6 +329,7 @@ export function renderPlanner(m: TodoPageModel) {
     lang,
     t,
     mePersonIds,
+    makerKeys,
     mutateTask,
     openCalendarTask,
     openCalendarNewTask,
@@ -343,14 +351,25 @@ export function renderPlanner(m: TodoPageModel) {
         lists={state.lists}
         groups={groupsEnabled ? state.groups : []}
         mePersonId={mePersonIds[0] ?? null}
+        makerKeys={makerKeys}
         t={t}
         onEditPeople={() => setPeopleEditorOpen(true)}
         onTaskDueChange={(taskId, dueOn) =>
-          mutateTask(
+          m.mutateTaskUndoable(
             taskId,
-            dueDatePatch(dueOn, state.tasks.find((task) => task.id === taskId), columnEnd(m.boardColumns.week))
+            calendarDayPatch(dueOn, state.tasks.find((task) => task.id === taskId), columnEnd(m.boardColumns.week))
           )
         }
+        onTaskTimeChange={(taskId, change) => {
+          // One write for the day, the time and the Duration, so one undo
+          // takes a drag back.
+          const patch = calendarDuePatch(
+            change,
+            state.tasks.find((task) => task.id === taskId),
+            columnEnd(m.boardColumns.week)
+          );
+          return change.quiet ? mutateTask(taskId, patch) : m.mutateTaskUndoable(taskId, patch);
+        }}
         onTaskReorder={(_dateKey, ids) => {
           // As the list of the day writes a move: the same order everywhere.
           for (const write of dayOrderWrites(state.tasks, ids, Date.now())) {
@@ -361,36 +380,22 @@ export function renderPlanner(m: TodoPageModel) {
         onDayTasksOpen={openCalendarDay}
         onDayTasksClose={closeCalendarDay}
         onTaskCreate={openCalendarNewTask}
+        // The Calendar app has no other way in but its menu.
+        onOpenSettings={m.calendarOnly ? () => m.setSettingsOpen((open) => !open) : undefined}
+        renderCreateTodo={(request, onClose) => (
+          <CalendarTodoCreator m={m} request={request} onDone={onClose} />
+        )}
+        onEventToTodo={(todo) => makeTodoOfCalendarEvent(m, todo)}
+        onRegisterUndo={(undo) => { m.lastUndoRef.current = undo; }}
+        onTodoBecameEvent={(taskId, undoEvent) => void removeTodoMadeEvent(m, taskId, undoEvent)}
+        // Undo of that: the whole change is taken back, so no Undo of its own.
+        onTodoRemove={(taskId) => m.removeTask(taskId, { undo: false })}
         onTaskComplete={(taskId, completed) => {
           // The board's own tick: Cmd+Z takes it back. No row to fly from.
           const task = state.tasks.find((item) => item.id === taskId);
           if (task) completeTaskWithFlight(task, completed, null, null);
         }}
       />
-    ) : null
-  );
-}
-
-export function renderFooter(m: TodoPageModel) {
-  const {
-    focusMode,
-    standalone,
-    t,
-  } = m;
-  return (
-    !focusMode && standalone ? (
-      <div className="footer">
-        <span className="footer-text">
-          {t("madeWith")} <span className="heart">♥</span> {t("by")}{" "}
-          <a
-            href="https://digitalhabits.org"
-            target="_blank"
-            rel="noreferrer"
-          >
-            digitalhabits.org
-          </a>
-        </span>
-      </div>
     ) : null
   );
 }

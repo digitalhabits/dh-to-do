@@ -7,6 +7,13 @@ import { isNativeShell } from "@/lib/todo/native-bridge";
 import { isStandaloneTodo } from "@/lib/todo/product-flavor";
 import { ZOOM_KEY, persistPref } from "@/lib/todo/saved-prefs";
 
+declare global {
+  interface Window {
+    /** Set by the Calendar app: see useZoomKeys. */
+    __CALENDAR_APP__?: boolean;
+  }
+}
+
 /** The zoom pill's look, as the Planner draws it on its other tabs. */
 const ZOOM_PILL: React.CSSProperties = {
   background: "hsl(36 33% 97%)",
@@ -33,9 +40,14 @@ export function useZoomKeys(
   /** The Planner's Calendar tab: the Planner zooms that tab itself. */
   calendarOnly = false
 ) {
+  // The Calendar app is the Calendar View only too, but nothing else
+  // zooms it: the keys are its own (apps/calendar/src/main.tsx).
+  const ownKeys = !calendarOnly || (typeof window !== "undefined" && window.__CALENDAR_APP__ === true);
   /** The zoom as the key handler below reads it: the newest, with no wait for a paint. */
   const zoomRef = React.useRef(zoom);
-  zoomRef.current = zoom;
+  React.useInsertionEffect(() => {
+    zoomRef.current = zoom;
+  });
 
   // Cmd/Ctrl + and − zoom, and Cmd/Ctrl 0 goes back to 100%, as in a
   // browser. The same steps and limits as the buttons in Settings. In the
@@ -43,7 +55,7 @@ export function useZoomKeys(
   // keys on the To-Do tab (the Planner leaves a tab that scales itself to
   // it, see tabScalesItself). On the web they stay the browser's own.
   React.useEffect(() => {
-    if (calendarOnly) return;
+    if (!ownKeys) return;
     if (!isStandaloneTodo() && !isNativeShell()) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
@@ -77,5 +89,5 @@ export function useZoomKeys(
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setZoom, calendarOnly]);
+  }, [setZoom, ownKeys]);
 }

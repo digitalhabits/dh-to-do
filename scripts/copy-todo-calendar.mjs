@@ -8,18 +8,24 @@
  * and build time. Copied rather than committed: a second checked-in copy
  * goes stale against the planner's without anybody noticing.
  */
-import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const source = join(root, "public", "redd-do-calendar");
-const target = join(root, "apps", "todo", "public", "redd-do-calendar");
+// The public copy of To-Do has no Calendar app, and must get no folder for one.
+const targets = ["todo", "calendar"]
+  .map((app) => join(root, "apps", app))
+  .filter((app) => existsSync(app))
+  .map((app) => join(app, "public", "redd-do-calendar"));
 
-mkdirSync(target, { recursive: true });
 const files = readdirSync(source);
-for (const file of files) {
-  copyFileSync(join(source, file), join(target, file));
+for (const target of targets) {
+  mkdirSync(target, { recursive: true });
+  for (const file of files) {
+    copyFileSync(join(source, file), join(target, file));
+  }
 }
 
-console.log(`[todo-calendar] copied ${files.length} files to apps/todo/public`);
+console.log(`[todo-calendar] copied ${files.length} files to ${targets.length} app public directories`);

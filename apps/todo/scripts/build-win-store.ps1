@@ -14,9 +14,8 @@
 # in, so the compile stops before the bundler (--no-bundle) and never reaches
 # a signing step. There is no WebView2 bootstrapper: the Store handles that.
 #
-# To-Do goes out through the stores only, so this is the one Windows build
-# there is. 2.x also made an NSIS installer for a direct download. 3.x does
-# not.
+# The installer for people who cannot use the Store is another build:
+# build-win-direct.ps1.
 #
 # The packaging steps are the ones Mail's script uses, which are proven. What
 # is To-Do's own is the identity, the names, the executable and the icons.

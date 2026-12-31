@@ -11,8 +11,10 @@ import { Calendar, X } from "lucide-react";
 
 import { DuePopover } from "@/components/todo/DuePopover";
 import type { TodoLang } from "@/lib/todo/i18n";
+import { withDueTime } from "@/lib/todo/due-time";
+import { dueHere } from "@/lib/todo/due-zone";
 import { daysUntilDue, formatDueOn } from "@/lib/todo/task-draft";
-import { dueDatePatch } from "@/lib/todo/task-helpers";
+import { dueDatePatch, dueTimeProps } from "@/lib/todo/task-helpers";
 import type { TodoTask } from "@/lib/todo/types";
 
 export function TaskOverlayDue({
@@ -35,7 +37,8 @@ export function TaskOverlayDue({
   // Ticked before a day is picked: the first day puts the task on the
   // Calendar, as on the card.
   const [calendarWanted, setCalendarWanted] = React.useState(Boolean(task.showOnCalendar));
-  const days = task.dueOn ? daysUntilDue(task.dueOn) : null;
+  const here = dueHere(task);
+  const days = here.dueOn ? daysUntilDue(here.dueOn) : null;
   const overdue = days != null && days < 0;
   const close = () => {
     anchor?.focus();
@@ -61,7 +64,11 @@ export function TaskOverlayDue({
       >
         {/* The icon asks for a date; once there is one, the date says it. */}
         {task.dueOn ? null : <Calendar size={14} strokeWidth={2} aria-hidden />}
-        <span>{task.dueOn ? formatDueOn(task.dueOn, lang, t) : t("addDueDate")}</span>
+        <span>
+          {here.dueOn
+            ? withDueTime(formatDueOn(here.dueOn, lang, t), here.dueTime)
+            : t("addDueDate")}
+        </span>
       </button>
       {task.dueOn ? (
         <button
@@ -86,6 +93,7 @@ export function TaskOverlayDue({
           });
         }}
         onClose={close}
+        time={dueTimeProps(task, (patch) => void mutateTask(task.id, patch), soonEnd?.())}
         calendar={
           planEnabled
             ? {

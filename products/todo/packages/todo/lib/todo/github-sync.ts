@@ -60,6 +60,7 @@ import {
 } from "./github-people";
 import { syncReviewTasks } from "./github-reviews";
 import { setTaskAssignees } from "./people-store";
+import { writeSettledTask } from "./sync-write";
 import { randomUUID } from "./uuid";
 
 type Row = Record<string, unknown>;
@@ -385,23 +386,11 @@ async function writeLinkedTask(
   pulled: boolean,
   base: GithubBase
 ) {
-  await todoDb().query(
-    `UPDATE todo_tasks SET text = $1, notes_html = $2, completed = $3,
-       completed_at = CASE WHEN $3 AND NOT completed THEN NOW()
-                           WHEN NOT $3 THEN NULL
-                           ELSE completed_at END,
-       github_base = $4,
-       updated_at = CASE WHEN $5 THEN $6 ELSE updated_at END
-     WHERE id = $7`,
-    [
-      base.title,
-      base.notesHtml || null,
-      base.closed,
-      JSON.stringify(base),
-      pulled,
-      issue ? new Date(issue.updated_at).toISOString() : new Date().toISOString(),
-      task.id,
-    ]
+  const stamp = issue ? new Date(issue.updated_at).toISOString() : new Date().toISOString();
+  await writeSettledTask(
+    task,
+    { text: base.title, notesHtml: base.notesHtml, done: base.closed },
+    { stamp: pulled ? stamp : null, own: { github_base: JSON.stringify(base) } }
   );
 }
 
@@ -433,12 +422,10 @@ async function applySubtasks(
     if (at >= 0) {
       const row = left.splice(at, 1)[0];
       if (Boolean(row.completed) !== item.done) {
-        await todoDb().query(
-          `UPDATE todo_tasks SET completed = $1,
-             completed_at = CASE WHEN $1 THEN NOW() ELSE NULL END,
-             updated_at = NOW()
-           WHERE id = $2`,
-          [item.done, row.id]
+        await writeSettledTask(
+          row,
+          { text: row.text as string, done: item.done },
+          { stamp: new Date().toISOString() }
         );
       }
       continue;

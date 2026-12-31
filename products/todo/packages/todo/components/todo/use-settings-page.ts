@@ -25,7 +25,7 @@ export const SECTION_TITLE: Record<SettingsSection, string> = {
 /** Narrower than this, the sections are one column and there is no sidebar. */
 const SIDEBAR_FROM = 640;
 
-export function useSettingsPage(onClose: () => void, withAdmin: boolean) {
+export function useSettingsPage(onClose: () => void, withAdmin: boolean, calendarOnly = false) {
   const overlayRef = React.useRef<HTMLDivElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const [wide, setWide] = React.useState(true);
@@ -34,8 +34,13 @@ export function useSettingsPage(onClose: () => void, withAdmin: boolean) {
   // marked if it shows, rather than the last section.
   const pickedRef = React.useRef<SettingsSection | null>(null);
   const sections = React.useMemo<SettingsSection[]>(
-    () => ["general", "features", "integrations", "data", ...(withAdmin ? (["admin"] as const) : [])],
-    [withAdmin]
+    () => [
+      "general",
+      // The Calendar app has only General: see TodoSettingsModal.
+      ...(calendarOnly ? [] : (["features", "integrations", "data"] as const)),
+      ...(withAdmin ? (["admin"] as const) : []),
+    ],
+    [withAdmin, calendarOnly]
   );
 
   // The page's width, as it changes.

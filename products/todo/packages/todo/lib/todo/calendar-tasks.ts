@@ -3,7 +3,7 @@
 import dynamicIconImports from "lucide-react/dynamicIconImports";
 
 import type { CalendarTaskSource } from "@/lib/todo/calendar-task-sources";
-import { listInitials, resolveListIconId } from "@/lib/todo/list-icons";
+import { isListPictureId, listInitials, listPictureSrc, resolveListIconId } from "@/lib/todo/list-icons";
 
 export { calendarTaskSources, type CalendarTaskSource } from "@/lib/todo/calendar-task-sources";
 
@@ -29,17 +29,23 @@ export type CalendarTask = {
   dateKey: string;
   name: string;
   minutes?: number | null;
+  /** The task's time on its day, in minutes from midnight; null for none. */
+  startMinutes?: number | null;
   /** False: the week shows it, the months do not. */
   shown: boolean;
   listName?: string;
   initials?: string;
   icon?: CalendarIconShape[];
+  /** A tool's logo (or a picture) in place of an icon: an address an <img> shows. */
+  picture?: string;
   /** Who the task is for, by person id. The script has the people. */
   assigneeIds?: string[];
   /** The task's list, for the Lists pill; absent for a task on no list. */
   listId?: string;
   /** Ticked: struck through in the week, left out of the months. */
   completed?: boolean;
+  /** Nobody is on it and the reader made it: it shows on "Me" too. */
+  mine?: boolean;
 };
 
 /**
@@ -51,6 +57,8 @@ export type CalendarTaskList = {
   name: string;
   initials?: string;
   icon?: CalendarIconShape[];
+  /** A tool's logo (or a picture) in place of an icon: an address an <img> shows. */
+  picture?: string;
   groupId: string | null;
   groupName: string | null;
 };
@@ -99,16 +107,20 @@ export function toCalendarTasks(sources: CalendarTaskSource[]): CalendarTask[] {
       dateKey: s.dateKey,
       name: s.name,
       minutes: s.minutes ?? null,
+      startMinutes: s.startMinutes ?? null,
       shown: s.shown,
       assigneeIds: s.assigneeIds,
     };
     if (s.completed) task.completed = true;
+    if (s.mine) task.mine = true;
     if (s.listId) task.listId = s.listId;
     if (!s.listName) return task;
     task.listName = s.listName;
     const iconId = resolveListIconId(s.listIcon);
     const icon = iconId ? loaded.get(iconId) : null;
+    const picture = iconId && iconId.startsWith("logo:") && isListPictureId(iconId) ? listPictureSrc(iconId) : null;
     if (icon) task.icon = icon;
+    else if (picture) task.picture = picture;
     else task.initials = listInitials(s.listName);
     return task;
   });
@@ -141,7 +153,11 @@ export function toCalendarLists(
     };
     const iconId = resolveListIconId(l.emoji);
     const icon = iconId ? loaded.get(iconId) : null;
+    // The tools' logos only: an uploaded picture's address needs the
+    // Planner's sign-in, which an <img> in the Calendar app has not got.
+    const picture = iconId && iconId.startsWith("logo:") && isListPictureId(iconId) ? listPictureSrc(iconId) : null;
     if (icon) list.icon = icon;
+    else if (picture) list.picture = picture;
     else list.initials = listInitials(l.name);
     return list;
   });
