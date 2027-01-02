@@ -1,6 +1,6 @@
 {
   "name": "digital-habits-todo",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "private": true,
   "license": "GPL-3.0-only",
   "type": "module",
@@ -38,14 +38,14 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4",
-    "@types/node": "^22",
+    "@types/node": "^20",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.3.0",
     "esbuild": "^0.25.0",
     "happy-dom": "^21.0.4",
     "sql.js": "^1.14.2",
-    "typescript": "^6.0.3",
+    "typescript": "^5.7.3",
     "vite": "^8.3.8"
   }
 }

@@ -250,8 +250,8 @@ export function renderSyncControls(
   ].filter(Boolean);
   const title =
     sources.length > 0
-      ? m.t("syncButtonWith").replace("{sources}", sources.join(" + "))
-      : m.t("syncButton");
+      ? `Sync with ${sources.join(" + ")}`
+      : "Sync";
   return (
     <button
       type="button"
@@ -298,7 +298,6 @@ export function renderListTab(m: TodoPageModel, list: TodoList) {
     activeList,
     openRenameListModal,
     removeList,
-    t,
   } = m;
   const active =
     view === "lists" && !isAllListsView && activeList?.id === list.id;
@@ -354,8 +353,7 @@ export function renderListTab(m: TodoPageModel, list: TodoList) {
       {lists.length > 1 ? (
         <button
           className="tab-close"
-          title={t("deleteList")}
-          aria-label={t("deleteList")}
+          title="Close tab"
           onClick={(e) => {
             e.stopPropagation();
             removeList(list);

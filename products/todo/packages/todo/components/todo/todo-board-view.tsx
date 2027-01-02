@@ -14,7 +14,6 @@ import { ChevronLeft, History } from "lucide-react";
 
 import { AddTaskComposer } from "@/components/todo/AddTaskComposer";
 import { SortControl } from "@/components/todo/sort-control";
-import { newTaskAssigneeIds } from "@/components/todo/new-task-people";
 import { GrowingCards } from "@/components/todo/growing-cards";
 import type { TodoPageModel } from "@/components/todo/use-todo-page";
 import { resolveBasecampImage } from "@/lib/todo/basecamp-image";
@@ -291,7 +290,6 @@ export function renderBoardColumn(
             onSubmit={(draft) => void addTask(column, draft)}
             // A task added under Today is for today.
             initialDraft={column === "today" ? todayDraft : undefined}
-            defaultAssigneeIds={newTaskAssigneeIds(m)}
             uploadImageForList={uploaderForList}
             resolveImageSrc={resolveBasecampImage}
             people={state.people}

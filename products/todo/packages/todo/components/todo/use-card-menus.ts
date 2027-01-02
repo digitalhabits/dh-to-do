@@ -15,7 +15,7 @@ export function useCardMenusState() {
   const [durationPopoverAnchor, setDurationPopoverAnchor] =
     React.useState<HTMLElement | null>(null);
   /**
-   * The "Show in Months view" box of the open due popover. Kept here and not
+   * The "Show on the Calendar" box of the open due popover. Kept here and not
    * read from the task, because the box can be ticked before a day is picked,
    * when the task cannot hold it yet.
    */

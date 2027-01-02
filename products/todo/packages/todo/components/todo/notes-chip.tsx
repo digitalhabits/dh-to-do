@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlignLeft, ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, Pencil } from "lucide-react";
 
 import { MenuPortal } from "@/components/todo/MenuPortal";
 import { notesParagraphs } from "@/lib/todo/notes-text";
@@ -64,7 +64,7 @@ export function NotesChip({
           onToggle();
         }}
       >
-        <AlignLeft size={13} strokeWidth={2} aria-hidden />
+        <Pencil size={13} strokeWidth={2} aria-hidden />
         {t("fieldNotes")}
         {open ? <ChevronUp size={13} strokeWidth={2.25} aria-hidden /> : <ChevronDown size={13} strokeWidth={2.25} aria-hidden />}
       </button>

@@ -19,36 +19,21 @@ const PlanModule = (function () {
     // Start month and year for the leftmost visible column
     let startMonth = new Date().getMonth(); // 0-11
     let startYear = currentYear;
-    const MONTHS_BEFORE = 6; // Buffer of past months so leftward scroll works immediately
-    const MONTHS_TO_RENDER = 18; // 6 before current month + current month + 11 ahead
-    // How many are drawn now: a scroll to either end adds more. A draw keeps
-    // them all, or the reader is thrown back from a month that is far ahead.
-    let monthsDrawn = MONTHS_TO_RENDER;
-    const COLUMN_WIDTH = 240; // Month column width (gap: 0)
-    let lastMonthScrollLeft = 0;
+    const MONTHS_TO_RENDER = 12; // Render 12 months at a time
+    const COLUMN_WIDTH = 252; // 240px + 12px gap
     let VIEW_MODE_KEY;
-    let WEEK_FOLDED_KEY; // This device only: the Week view's rows folded away
-    let WEEK_DONE_OPEN_KEY; // This device only: the done tasks of the Due row are shown
-    let WEEK_DUE_HEIGHT_KEY; // This device only: the Due row's height, dragged by the reader
-    let WEEK_ALLDAY_ORDER_KEY; // This device only: the order the reader gave the all-day events
     let WEEK_GOALS_KEY;
     let TASK_TIMES_KEY;
-    // The whole day, from midnight to midnight, as in Apple Calendar. The
-    // week opens at the working day (WEEK_VIEW_OPEN_HOUR); the earlier
-    // hours are a scroll up.
-    const WEEK_VIEW_START_HOUR = 0;
-    const WEEK_VIEW_END_HOUR = 23;
-    const WEEK_VIEW_OPEN_HOUR = 7;
+    const WEEK_VIEW_START_HOUR = 7;
+    const WEEK_VIEW_END_HOUR = 22;
     const WEEK_VIEW_HOUR_HEIGHT = 44;
     let calendarViewMode = 'months'; // 'months' | 'week'
-    let weekStartDate = weekStartOf(new Date());
+    let weekStartDate = getMondayOfWeek(new Date());
     let weekGoalsByWeek = {};
     let editingGoalId = null;
     let weekGoalDropHighlightEl = null;
     let isWeekGoalDragInProgress = false;
     let currentLanguage = 'en';
-    /** The English or the Danish words, by the reader's language. */
-    const tx = (en, da) => (currentLanguage === 'da' ? da : en);
     let freeformNotes = [];
     let freeformLines = [];
     let groups = [];
@@ -65,10 +50,8 @@ const PlanModule = (function () {
     let resizeObserver = null;
     let resizeTimer = null;
     let onWindowResize = null;
-    // Closes and opens the Calendars sidebar; set once its listeners are.
+    // Closes the Manage calendars drawer; set once its listeners are.
     let closeCalendarDrawer = () => {};
-    let toggleCalendarSidebar = null;
-    const CALENDAR_SIDEBAR_KEY = 'redd-plan-calendar-sidebar';
     // Keeps the week's hour labels in line (see watchWeekHourGutter); here
     // so that destroy can stop it.
     let weekHourGutterObserver = null;
@@ -119,8 +102,6 @@ const PlanModule = (function () {
             photoUrl: typeof p.photoUrl === 'string' && p.photoUrl ? p.photoUrl : null,
             initials: typeof p.initials === 'string' && p.initials ? p.initials : null,
             shortName: typeof p.shortName === 'string' && p.shortName ? p.shortName : null,
-            // Whose calendar a calendar is (calendarShownForPeople).
-            email: typeof p.email === 'string' && p.email ? p.email.trim().toLowerCase() : null,
         };
     }
     const GOAL_ADD_PERSON_VALUE = '__add-person__';
@@ -172,12 +153,8 @@ const PlanModule = (function () {
         // A task in the week shows who it is for, with these people. Only
         // while the calendar is up: after destroy() its page is empty.
         if (isInitialized && calendarViewMode === 'week' && calendarTasks.some((t) => t.assigneeIds.length)) {
-            // Drawn again in the same frame: the events too, so nothing blinks.
             renderCalendar();
-            renderFreeformElements();
-        } else if (isInitialized && pickedTaskPeople() !== null) {
-            // Whose calendar a calendar is comes from these people.
-            renderFreeformElements();
+            scheduleLayoutRefresh();
         }
         renderWeekGoals();
     }
@@ -192,9 +169,9 @@ const PlanModule = (function () {
             el.textContent = label;
             select.appendChild(el);
         };
-        option('', tx('No one', 'Ingen'));
+        option('', 'No one');
         for (const person of goalPeople) option(person.id, person.name);
-        if (addGoalPerson) option(GOAL_ADD_PERSON_VALUE, tx('Add a person…', 'Tilføj en person…'));
+        if (addGoalPerson) option(GOAL_ADD_PERSON_VALUE, 'Add a person…');
         const person = findGoalPerson(selected);
         select.value = person ? person.id : '';
         // With nobody to pick and no way to add one, the menu says nothing.
@@ -240,41 +217,6 @@ const PlanModule = (function () {
     }
 
     /*
-     * The first day of the week: 1 Monday (the default), 0 Sunday or 6
-     * Saturday. The settings sheet writes it (calendar-week-start.ts) and
-     * sends WEEK_START_EVENT. The week view starts on this day and the
-     * Months view puts the week number on it. A week's goals stay under its
-     * Monday (weekKeyForDate), so a change does not move them.
-     */
-    const WEEK_START_KEY = 'redd-plan-week-start';
-    const WEEK_START_EVENT = 'redd-plan-week-start';
-    function weekStartDay() {
-        try {
-            const v = localStorage.getItem(WEEK_START_KEY);
-            if (v === '0') return 0;
-            if (v === '6') return 6;
-        } catch {
-            /* private mode */
-        }
-        return 1;
-    }
-    /** How long a new event is: a choice in the settings (calendar-prefs.ts). */
-    function newEventMinutes() {
-        try {
-            const minutes = Number(localStorage.getItem('redd-plan-event-minutes'));
-            if (minutes >= 15 && minutes <= 120) return minutes;
-        } catch {
-            /* private mode */
-        }
-        return 60;
-    }
-    function weekStartOf(date) {
-        const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-        d.setDate(d.getDate() - ((d.getDay() - weekStartDay() + 7) % 7));
-        return d;
-    }
-
-    /*
      * A phone's week. Seven days in a phone's width left each day about
      * 40px: the tasks were icons and the events thin lines. There three
      * days show, the first of them today, and a finger slides the days
@@ -288,11 +230,11 @@ const PlanModule = (function () {
     function weekVisibleDays() {
         return phoneWeek() ? 3 : 7;
     }
-    /** Where the week view opens for `date`: the first day of its week, or on a phone the day itself. */
+    /** Where the week view opens for `date`: its Monday, or on a phone the day itself. */
     function weekStartFor(date) {
         return phoneWeek()
             ? new Date(date.getFullYear(), date.getMonth(), date.getDate())
-            : weekStartOf(date);
+            : getMondayOfWeek(date);
     }
 
     function formatDateKey(date) {
@@ -419,31 +361,6 @@ const PlanModule = (function () {
         return next;
     }
 
-    /*
-     * The 12-hour or the 24-hour clock: the reader's pick in the settings
-     * (calendar-prefs.ts), which sends PREFS_EVENT; else the system's.
-     */
-    const PREFS_EVENT = 'redd-plan-prefs';
-    function clockOptions() {
-        try {
-            const picked = localStorage.getItem('redd-plan-clock');
-            if (picked === '12') return { hour12: true };
-            if (picked === '24') return { hourCycle: 'h23' };
-        } catch {
-            /* private mode */
-        }
-        return {};
-    }
-
-    /** Always with its minutes: "08:45", or "8:45 am". */
-    function formatClock(minutes) {
-        const options = { hour: 'numeric', minute: '2-digit', ...clockOptions() };
-        if (new Intl.DateTimeFormat([], options).resolvedOptions().hour12) {
-            return new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60).toLocaleTimeString([], options);
-        }
-        return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-    }
-
     function formatMinutesAsTime(minutes) {
         const hours = Math.floor(minutes / 60);
         const mins = minutes % 60;
@@ -451,7 +368,6 @@ const PlanModule = (function () {
         return date.toLocaleTimeString([], {
             hour: 'numeric',
             minute: mins ? '2-digit' : undefined,
-            ...clockOptions(),
         });
     }
 
@@ -469,21 +385,6 @@ const PlanModule = (function () {
     function calendarShowsAll(cal, view) {
         if (view === 'week' && typeof cal.showAllWeek === 'boolean') return cal.showAllWeek;
         return cal.showAll === true;
-    }
-
-    /** A picked calendar, as the host is asked about it. */
-    function sourceOf(cal) {
-        return {
-            id: cal.id,
-            kind: 'google',
-            name: cal.name,
-            accountEmail: cal.accountEmail,
-            calendarId: cal.calendarId,
-            // The host leaves out what is not marked unless the calendar shows all.
-            showAll: calendarReadsAll(cal),
-            // Kept to this device: the host reads it itself and never sends it to a server.
-            ...(cal.private === true ? { private: true } : null),
-        };
     }
 
     /** Whether a sync must read every event: one of the views shows all. */
@@ -526,19 +427,73 @@ const PlanModule = (function () {
         return note.text || 'Note';
     }
 
-    /*
-     * The holidays on the days: the set picked in Settings (else the one of
-     * the language), the days of it left on, and the reader's own days
-     * (calendar-holidays.js, window.PlanCalendarHolidays). Kept per year
-     * and language until Settings sends HOLIDAYS_EVENT.
-     */
+    // Calculate Easter Sunday using the Anonymous Gregorian algorithm
+    function getEasterSunday(year) {
+        const a = year % 19;
+        const b = Math.floor(year / 100);
+        const c = year % 100;
+        const d = Math.floor(b / 4);
+        const e = b % 4;
+        const f = Math.floor((b + 8) / 25);
+        const g = Math.floor((b - f + 1) / 3);
+        const h = (19 * a + b - d - g + 15) % 30;
+        const i = Math.floor(c / 4);
+        const k = c % 4;
+        const l = (32 + 2 * e + 2 * i - h - k) % 7;
+        const m = Math.floor((a + 11 * h + 22 * l) / 451);
+        const month = Math.floor((h + l - 7 * m + 114) / 31) - 1;
+        const day = ((h + l - 7 * m + 114) % 31) + 1;
+        return new Date(year, month, day);
+    }
+
+    // Get holidays for a given year (cached per year/language)
     let holidayCache = {};
     function getHolidays(year) {
-        const rules = window.PlanCalendarHolidays;
-        if (!rules) return {};
         const cacheKey = `${year}-${currentLanguage}`;
         if (holidayCache[cacheKey]) return holidayCache[cacheKey];
-        const holidays = rules.forYear(year, rules.readPrefs(), currentLanguage);
+
+        const easter = getEasterSunday(year);
+        const holidays = {};
+
+        const addDays = (date, days) => {
+            const result = new Date(date);
+            result.setDate(result.getDate() + days);
+            return result;
+        };
+
+        const formatKey = (date) => {
+            const m = String(date.getMonth() + 1).padStart(2, '0');
+            const d = String(date.getDate()).padStart(2, '0');
+            return `${date.getFullYear()}-${m}-${d}`;
+        };
+
+        if (currentLanguage === 'da') {
+            // Danish holidays
+            holidays[formatKey(addDays(easter, -7))] = 'Palmesøndag';
+            holidays[formatKey(addDays(easter, -3))] = 'Skærtorsdag';
+            holidays[formatKey(addDays(easter, -2))] = 'Langfredag';
+            holidays[formatKey(easter)] = 'Påskedag';
+            holidays[formatKey(addDays(easter, 1))] = '2. påskedag';
+            holidays[formatKey(addDays(easter, 39))] = 'Kr. himmelfartsdag';
+            holidays[formatKey(addDays(easter, 49))] = 'Pinsedag';
+            holidays[formatKey(addDays(easter, 50))] = '2. pinsedag';
+            holidays[`${year}-01-01`] = 'Nytårsdag';
+            holidays[`${year}-06-05`] = 'Grundlovsdag';
+            holidays[`${year}-12-24`] = 'Juleaften';
+            holidays[`${year}-12-25`] = 'Juledag';
+            holidays[`${year}-12-26`] = '2. Juledag';
+        } else {
+            // English holidays (universal)
+            holidays[formatKey(addDays(easter, -7))] = 'Palm Sunday';
+            holidays[formatKey(addDays(easter, -3))] = 'Maundy Thursday';
+            holidays[formatKey(addDays(easter, -2))] = 'Good Friday';
+            holidays[formatKey(easter)] = 'Easter Sunday';
+            holidays[formatKey(addDays(easter, 1))] = 'Easter Monday';
+            holidays[`${year}-01-01`] = "New Year's Day";
+            holidays[`${year}-12-24`] = 'Christmas Eve';
+            holidays[`${year}-12-25`] = 'Christmas Day';
+        }
+
         holidayCache[cacheKey] = holidays;
         return holidays;
     }
@@ -560,177 +515,6 @@ const PlanModule = (function () {
         const q = foldWords(barSearch).trim();
         if (!q) return true;
         return texts.some(text => foldWords(text).includes(q));
-    }
-
-    /** An event of the board, as the search list has it. */
-    function foundItemOf(item) {
-        const isLine = item.startDate != null;
-        return {
-            uid: item.calendarEventUid,
-            seriesId: item.recurringEventId || null,
-            title: item.text || item.label || '',
-            location: item.location || '',
-            dateKey: isLine ? item.startDate : item.dateKey,
-            endDateKey: isLine ? item.endDate || item.startDate : item.endDateKey || item.dateKey,
-            isAllDay: isLine || item.isAllDay || item.startMinutes == null,
-            startMinutes: isLine ? null : item.startMinutes ?? null,
-            endMinutes: isLine ? null : item.endMinutes ?? null,
-            color: item.fontColor || item.color,
-            calendarId: item.calendarId,
-        };
-    }
-
-    /**
-     * The list under the search box. `typed` with new words: what the board
-     * has at once, then what the calendars have of all years.
-     */
-    function setupSearchList(anchor, onPicked) {
-        const search = window.PlanCalendarSearch;
-        if (!search) return null;
-        let asked = 0;
-        let askTimer = null;
-        let shown = null;
-        /** The events themselves, by id: the picked one is put on the board. */
-        let events = new Map();
-
-        const locale = () => (currentLanguage === 'da' ? 'da-DK' : 'en-GB');
-        const list = search.createList({
-            page: container,
-            place: (el) => {
-                const box = rectOf(anchor);
-                const width = window.innerWidth / zoomInfo().zoom;
-                el.style.top = `${box.bottom + 6}px`;
-                el.style.right = `${Math.max(8, width - box.right)}px`;
-            },
-            tx,
-            dayOf: ({ dateKey }) => {
-                const date = parseDateKey(dateKey);
-                const thisYear = date.getFullYear() === new Date().getFullYear();
-                return date.toLocaleDateString(locale(), {
-                    ...(thisYear ? { weekday: 'short' } : { year: 'numeric' }),
-                    day: 'numeric',
-                    month: 'short',
-                });
-            },
-            whenOf: (item) => (item.isAllDay
-                ? tx('All day', 'Hele dagen')
-                : formatWeekBlockHours(item.startMinutes, (item.endMinutes ?? item.startMinutes) % (24 * 60))),
-            onPick: (item) => {
-                const found = events.get(item.uid);
-                const cal = found && calendars.find((c) => c.id === found.calendarId);
-                if (cal) keepFoundEvent(cal, found.event);
-                list.hide();
-                onPicked();
-                goToFoundEvent(item);
-            },
-        });
-
-        const shownCalendars = () => calendars.filter((c) => c.visible !== false && calendarShownForPeople(c));
-
-        function typed(words) {
-            clearTimeout(askTimer);
-            asked += 1;
-            const turn = asked;
-            events = new Map();
-            if (!foldWords(words).trim()) {
-                list.hide();
-                return;
-            }
-            const cals = shownCalendars();
-            const ids = new Set(cals.map((c) => c.id));
-            const here = [...calendarEventsCache.notes, ...calendarEventsCache.lines]
-                .filter((item) => ids.has(item.calendarId) && item.calendarEventUid)
-                .filter((item) => matchesSearch(item.text, item.label, item.location, item.details))
-                .map(foundItemOf);
-            const now = viewNow();
-            const at = { dateKey: now.key, minutes: now.minutes };
-            const google = cals.filter((c) => c.kind === 'google');
-            const ask = Boolean(searchCalendarEvents && google.length);
-            shown = search.listFound(here, at);
-            list.show(shown, ask ? 'asking' : 'done');
-            if (!ask) return;
-            askTimer = setTimeout(() => {
-                Promise.resolve(searchCalendarEvents(google.map(sourceOf), words.trim())).then((feeds) => {
-                    if (turn !== asked || !isInitialized) return;
-                    const there = (feeds || []).flatMap((feed) => {
-                        const cal = google.find((c) => c.id === feed.id);
-                        if (!cal) return [];
-                        (feed.events || []).forEach((event) => events.set(event.uid, { calendarId: cal.id, event }));
-                        const { notes, lines } = boardItemsOf(cal, feed.events || [], { markedOnly: false, anyDate: true });
-                        return [...notes, ...lines].map(foundItemOf);
-                    });
-                    shown = search.listFound([...there, ...here], at);
-                    list.show(shown, (feeds || []).some((feed) => feed.error) ? 'failed' : 'done');
-                }).catch((err) => {
-                    if (turn !== asked || !isInitialized) return;
-                    console.warn('[Plan] Could not search the calendars:', err);
-                    list.show(shown, 'failed');
-                });
-            }, 350);
-        }
-
-        return {
-            typed,
-            /** The list again, for the words still in the box. */
-            again: () => { if (shown && !list.isOpen()) list.show(shown, 'done'); },
-            hide: () => list.hide(),
-            stop: () => {
-                clearTimeout(askTimer);
-                asked += 1;
-                shown = null;
-                list.hide();
-            },
-            isOpen: list.isOpen,
-            move: list.move,
-            pickActive: list.pickActive,
-        };
-    }
-
-    /** The events with alerts, on the calendars that show. */
-    function alertEvents() {
-        if (!isInitialized) return [];
-        const shown = new Map(calendars.filter((c) => c.visible !== false).map((c) => [c.id, c]));
-        return [...calendarEventsCache.notes, ...calendarEventsCache.lines]
-            .filter((item) => shown.has(item.calendarId) && Array.isArray(item.alerts) && item.alerts.length)
-            .map((item) => ({ ...buildOpenedEventPayload(item), private: shown.get(item.calendarId).private === true }));
-    }
-
-    /** Goes to an event of the calendar. False when it is not there (yet). */
-    function showEvent(eventId) {
-        if (!isInitialized) return false;
-        const item = [...calendarEventsCache.notes, ...calendarEventsCache.lines]
-            .find((one) => one.calendarEventUid === eventId);
-        if (!item) return false;
-        goToFoundEvent(foundItemOf(item));
-        return true;
-    }
-
-    /** The week of an event the search found, at its hour, with the event picked. */
-    function goToFoundEvent(item) {
-        const goTo = () => {
-            weekStartDate = weekStartFor(parseDateKey(item.dateKey));
-            hideWeekGoalForm();
-            putCalendarEventsOnScreen(calendarEventsCache.notes, calendarEventsCache.lines);
-            renderCalendar();
-            renderFreeformElements();
-            updatePeriodDisplay();
-            renderWeekGoals();
-        };
-        if (calendarViewMode !== 'week') setCalendarViewMode('week');
-        goTo();
-        // Drawn in the next frame, or by a timer in a covered window.
-        setTimeout(() => {
-            if (!isInitialized) return;
-            const el = [...container.querySelectorAll('.plan-week-event[data-event-uid]')]
-                .find((event) => event.dataset.eventUid === item.uid);
-            if (!el) return;
-            const box = rectOf(el);
-            const view = rectOf(calendarContainer);
-            const pinned = rectOf(container.querySelector('.plan-week-time-grid')).top + calendarContainer.scrollTop - view.top;
-            calendarContainer.scrollTop += box.top - view.top - Math.min(pinned, view.height / 2) - 60;
-            const note = freeformNotes.find((n) => n.calendarEventUid === item.uid);
-            if (note) selectCalendarEvent(note, el);
-        }, 200);
     }
 
     // Open application deadlines, when the Applications tab has them on.
@@ -808,44 +592,12 @@ const PlanModule = (function () {
     // marked `shown`: the reader ticked "Show on the Calendar" for them.
     let calendarTasks = [];   // [{ id, dateKey, name, minutes, shown, listName, initials, icon }]
 
-    // The hours a task has in the week view.
-    //
-    // A task's time is the task's own: the host gives it with the task
-    // (`startMinutes`) and writes it (onTaskTimeChange), so it is the same on
-    // every device, and the block is as long as the task's Duration.
-    //
-    // Before that, the hours were kept here alone, on this device:
-    // { [taskId]: { startMinutes, endMinutes } }, with the task's due day as
-    // the day. They are still read and still written, because three things
-    // need them: a host with no onTaskTimeChange; a task the host cannot keep
-    // a time for; and a host whose store cannot keep one yet. A task shows
-    // its own time when it has one, and the hours kept here when it has
-    // none. Once the host has given a time for a task that has hours here,
-    // those hours are marked `moved` and are not read again: a time taken
-    // away on another device must not come back from this one. Nothing is
-    // deleted from here for that, so an older version of the app still
-    // finds what it wrote.
-    //
-    // The host can let a task go to another day (onTaskDueChange); with no
-    // host for that, a task moves up and down in its own day.
+    // The hours a task has in the week view: { [taskId]: { startMinutes, endMinutes } }.
+    // The day is the task's own due day, so only the hours are kept here. The
+    // host can let a task go to another day (onTaskDueChange); with no host
+    // for that, a task moves up and down in its own day.
     let taskTimes = {};
     let changeTaskDue = null;
-    // The host writes a task's time: (taskId, { startMinutes, dateKey?,
-    // minutes?, quiet? }). `startMinutes` null takes the time away, `dateKey`
-    // is a new due day, `minutes` a new Duration, and `quiet` says the reader
-    // did not do it by hand just now (no undo for it).
-    let changeTaskTime = null;
-    // Tasks with a write on its way: { id: how many }. What the host gives
-    // for them meanwhile is this script's own guess, not yet the store's word.
-    const taskTimeWrites = new Map();
-    // Tasks whose old hours were sent to the host since the page opened.
-    const carriedTaskTimes = new Set();
-    let carryTaskTimesChain = Promise.resolve();
-    let calendarTasksById = new Map();
-    // Tasks ticked a moment ago: they stay among the open tasks of their day
-    // for a short time, so the tick does not seem to lose them, as in To-Do.
-    const justDoneTasks = new Set();
-    const JUST_DONE_MS = 2500;
     // The host writes a new order of a day's tasks: (dateKey, taskIds), the
     // ids in their new order. With none, a task keeps its place in its day.
     let reorderDayTasks = null;
@@ -877,11 +629,7 @@ const PlanModule = (function () {
      * people on Outlook and iCloud, and it has no server to read for them.
      *
      *   listCalendarChoices — () => Promise<[{ email, calendars: [{ id, name,
-     *                         primary }], error, label?, private? }]>; what the
-     *                         picker offers. `label` names the account in the
-     *                         picker instead of its address. A calendar picked
-     *                         from a `private` account is kept with
-     *                         `private: true`, and the host does not share it.
+     *                         primary }], error }]>; what the picker offers
      *   readCalendarEvents  — (sources, { full }) => Promise<[{ id, events, error }]>;
      *                         the events of the calendars given, in one
      *                         answer, because the board draws them together.
@@ -891,43 +639,6 @@ const PlanModule = (function () {
      */
     let listCalendarChoices = null;
     let readCalendarEvents = null;
-    /** Set by the host: the events of all years with the words (the search list). */
-    let searchCalendarEvents = null;
-    // Host-rendered calendar event popover and create trigger.
-    let openEvent = null;
-    let createEvent = null;
-    // The host asks for whose tasks show to be in the Lists menu, not a row
-    // of faces in the bar (the Calendar app: the faces took up the bar).
-    let peopleInListsMenu = false;
-    let deleteEvent = null;
-    // Sets or clears the reader's own Months mark (host onEventMark).
-    let markEvent = null;
-    // A calendar event dragged to another time in the Week view: the host
-    // asks (when people are invited) and writes it. Answers once it is done.
-    let moveEvent = null;
-    /** Set by the host: makes a copy of an event, on a day or at its own time. */
-    let copyEvent = null;
-    /** The event that Copy took, for Paste. */
-    let copiedEvent = null;
-    /** Where the pointer was last, for Cmd+V. */
-    let lastPointer = null;
-    // The host makes a to-do of an event dropped on a day's Due row.
-    let eventToTask = null;
-    // The host makes an event of a task dropped on a day's All-day band,
-    // for the tasks it says can be one.
-    let taskToEvent = null;
-    let canTaskBeEvent = null;
-    // Currently selected calendar event (single-click selects, double-click opens, Backspace/Delete removes).
-    let selectedCalendarEvent = null;
-    // Live draft preview while the new-event popover is open.
-    let activeEventDraft = null;
-    // Optional incremental Google Calendar OAuth trigger (standalone To-Do).
-    let connectGoogleCalendar = null;
-    // The words on the button under the picked accounts.
-    let connectGoogleCalendarLabel = null;
-    let reconnectGoogleAccount = null;
-    // The host's settings (the Calendar app): a gear at the right of the bar.
-    let openSettings = null;
     /*
      * What the board draws besides calendars, and whether each is on.
      *
@@ -960,61 +671,6 @@ const PlanModule = (function () {
     // tasks that matter here are the same as before, nothing is drawn again.
     let linkableTasksKey = '';
     let calendarTasksKey = '';
-    // The order of a day's tasks as it was set here by a drag, by the day,
-    // kept until the host has it too. See holdDayOrder.
-    const heldDayOrders = new Map();
-    let lastTasksGiven = null;
-    const HELD_DAY_ORDER_MS = 4000;
-
-    // What two lists of tasks are compared by. Only the order inside a day
-    // is drawn, so the days are put together first: a host that sorts the
-    // whole list in another way gives the same key.
-    function tasksKey(list) {
-        return JSON.stringify(list.slice().sort((a, b) => (a.dateKey < b.dateKey ? -1 : a.dateKey > b.dateKey ? 1 : 0)));
-    }
-
-    // The tasks with these ids in the order of `ids`, in the places they
-    // have in the list; the other tasks stay where they are.
-    function withDayOrder(list, ids) {
-        const rank = new Map(ids.map((id, i) => [id, i]));
-        const inDay = list.filter((t) => rank.has(t.id)).sort((a, b) => rank.get(a.id) - rank.get(b.id));
-        let n = 0;
-        return list.map((t) => (rank.has(t.id) ? inDay[n++] : t));
-    }
-
-    /*
-     * The host writes a new order one task at a time, and gives the tasks
-     * again after each write. Each of those lists has an order that is
-     * neither the old one nor the new one, and each was a new draw of the
-     * whole week: the page flashed. While the order of a day is held, the
-     * tasks of that day are read in the order set here. The hold ends when
-     * the host has the same order, or after a few seconds: then the host's
-     * order is drawn, whatever it is.
-     */
-    function holdDayOrder(dateKey, ids) {
-        const held = heldDayOrders.get(dateKey);
-        if (held) clearTimeout(held.timer);
-        const timer = setTimeout(() => {
-            heldDayOrders.delete(dateKey);
-            if (lastTasksGiven) setTasks(lastTasksGiven);
-        }, HELD_DAY_ORDER_MS);
-        heldDayOrders.set(dateKey, { ids, timer });
-    }
-
-    function withHeldDayOrders(list) {
-        let next = list;
-        heldDayOrders.forEach((held, dateKey) => {
-            const given = next.filter((t) => held.ids.includes(t.id)).map((t) => t.id);
-            if (given.join() === held.ids.filter((id) => given.includes(id)).join()) {
-                // The host has this order now.
-                clearTimeout(held.timer);
-                heldDayOrders.delete(dateKey);
-                return;
-            }
-            next = withDayOrder(next, held.ids);
-        });
-        return next;
-    }
 
     function setLinkableTasks(tasks) {
         const next = (Array.isArray(tasks) ? tasks : [])
@@ -1067,143 +723,16 @@ const PlanModule = (function () {
         closeWeekDayList();
     }
 
-    // `sized`: the reader chose how long (dragged out the hours), so the
-    // length is the task's Duration too.
-    function setTaskTime(taskId, startMinutes, endMinutes, sized) {
+    function setTaskTime(taskId, startMinutes, endMinutes) {
         if (!taskId || !Number.isFinite(startMinutes) || !Number.isFinite(endMinutes)) return;
-        const id = String(taskId);
-        keepOldTaskTime(id, startMinutes, endMinutes);
-        const minutes = sized && endMinutes > startMinutes ? endMinutes - startMinutes : null;
-        const task = calendarTasksById.get(id);
-        if (task) putTaskTime(task, null, startMinutes, minutes, true);
-        // A task made a moment ago may not have come from the host yet.
-        else if (changeTaskTime) writeTaskTime(id, minutes ? { startMinutes, minutes, quiet: true } : { startMinutes, quiet: true });
+        taskTimes[String(taskId)] = { startMinutes, endMinutes };
+        saveTaskTimes();
         if (container && isInitialized && calendarViewMode === 'week') rerenderWeek();
     }
 
-    // The hours kept on this device for a task, from before the task had a
-    // time of its own.
-    function oldTaskTimeOf(taskId) {
+    function taskTimeOf(taskId) {
         const time = taskTimes[taskId];
         return time && Number.isFinite(time.startMinutes) && Number.isFinite(time.endMinutes) ? time : null;
-    }
-
-    function taskTimeOf(taskId) {
-        const task = changeTaskTime ? calendarTasksById.get(taskId) : null;
-        if (task && task.startMinutes != null) {
-            const length = Math.max(task.minutes || WEEK_TASK_DEFAULT_MINUTES, WEEK_BLOCK_SHORTEST_MINUTES);
-            return { startMinutes: task.startMinutes, endMinutes: Math.min(task.startMinutes + length, 24 * 60) };
-        }
-        const old = oldTaskTimeOf(taskId);
-        return old && !(changeTaskTime && old.moved) ? old : null;
-    }
-
-    // The hours on this device, kept up as before, unless the task's own
-    // time has taken their place.
-    function keepOldTaskTime(taskId, startMinutes, endMinutes) {
-        const old = taskTimes[taskId];
-        if (changeTaskTime && old && old.moved) return;
-        taskTimes[taskId] = { startMinutes, endMinutes };
-        saveTaskTimes();
-    }
-
-    function dropOldTaskTime(taskId) {
-        const old = taskTimes[taskId];
-        if (!old || (changeTaskTime && old.moved)) return;
-        delete taskTimes[taskId];
-        saveTaskTimes();
-    }
-
-    function writeTaskTime(taskId, change) {
-        if (!changeTaskTime) return Promise.resolve();
-        // Sent now, so not to be sent again as old hours.
-        if (change.startMinutes != null) carriedTaskTimes.add(taskId);
-        taskTimeWrites.set(taskId, (taskTimeWrites.get(taskId) || 0) + 1);
-        const settle = () => {
-            const left = (taskTimeWrites.get(taskId) || 1) - 1;
-            if (left > 0) taskTimeWrites.set(taskId, left);
-            else taskTimeWrites.delete(taskId);
-        };
-        return Promise.resolve()
-            .then(() => changeTaskTime(taskId, change))
-            .catch((err) => {
-                console.error('[Plan] Could not write the time of the task:', err);
-            })
-            .then(settle);
-    }
-
-    // A task's day and hours, written by the host in one go, so one undo
-    // takes a drag back. Here at once too. `startMinutes` null takes the
-    // hours away; `minutes`, when given, is the new Duration. With no host
-    // for the time, only the day is the host's.
-    function putTaskTime(task, dateKey, startMinutes, minutes, quiet) {
-        const day = dateKey && changeTaskDue ? dateKey : task.dateKey;
-        if (!changeTaskTime) {
-            moveTaskToDay(task, day);
-            return;
-        }
-        const change = { startMinutes };
-        if (day !== task.dateKey) {
-            change.dateKey = day;
-            task.dateKey = day;
-        }
-        if (minutes != null) {
-            change.minutes = minutes;
-            task.minutes = minutes;
-        }
-        if (quiet) change.quiet = true;
-        task.startMinutes = startMinutes;
-        // What the host gives next is compared with the tasks as they are now.
-        calendarTasksKey = tasksKey(calendarTasks);
-        writeTaskTime(task.id, change);
-    }
-
-    // Old hours are sent for tasks due from this day on. Older ones stay as
-    // they are, on this device: a long past is not worth a write each.
-    const CARRY_TASK_TIMES_DAYS = 30;
-
-    // What the host says of the tasks' times, taken in.
-    //
-    // A task with hours kept here and a time from the host: the host's is
-    // the one from now on (`moved`). Not while a write for it is on its way:
-    // then the time is this script's guess, and a store that cannot keep a
-    // time would lose the hours with it.
-    //
-    // A task with hours kept here and no time from the host: the hours are
-    // sent to the host, once since the page opened, one task after another.
-    // A block the reader sized by hand gives a task with no Duration that
-    // length as its Duration, so the block stays as long as it was.
-    function settleTaskTimes() {
-        if (!changeTaskTime) return;
-        let moved = false;
-        const cutoff = new Date();
-        cutoff.setDate(cutoff.getDate() - CARRY_TASK_TIMES_DAYS);
-        const cutoffKey = formatDateKey(cutoff);
-        calendarTasks.forEach((task) => {
-            const old = oldTaskTimeOf(task.id);
-            if (!old || old.moved || taskTimeWrites.has(task.id)) return;
-            if (task.startMinutes != null) {
-                old.moved = true;
-                moved = true;
-                return;
-            }
-            if (carriedTaskTimes.has(task.id) || task.dateKey < cutoffKey) return;
-            carriedTaskTimes.add(task.id);
-            const length = old.endMinutes - old.startMinutes;
-            const change = { startMinutes: old.startMinutes, quiet: true };
-            if (!task.minutes && length >= WEEK_BLOCK_SHORTEST_MINUTES && length !== WEEK_TASK_DEFAULT_MINUTES) {
-                change.minutes = length;
-            }
-            // Counted as on its way from now, not from its turn in the line.
-            taskTimeWrites.set(task.id, (taskTimeWrites.get(task.id) || 0) + 1);
-            carryTaskTimesChain = carryTaskTimesChain.then(() => {
-                const left = (taskTimeWrites.get(task.id) || 1) - 1;
-                if (left > 0) taskTimeWrites.set(task.id, left);
-                else taskTimeWrites.delete(task.id);
-                return writeTaskTime(task.id, change);
-            });
-        });
-        if (moved) saveTaskTimes();
     }
 
     // The shapes an icon can have. The host gives an icon as shape data, and
@@ -1211,123 +740,40 @@ const PlanModule = (function () {
     const TASK_ICON_TAGS = ['path', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'rect'];
 
     function setTasks(tasks) {
-        lastTasksGiven = tasks;
-        const given = (Array.isArray(tasks) ? tasks : [])
+        const next = (Array.isArray(tasks) ? tasks : [])
             .filter((t) => t && t.id && t.name && /^\d{4}-\d{2}-\d{2}$/.test(String(t.dateKey)))
             .map((t) => ({
                 id: String(t.id),
                 dateKey: String(t.dateKey),
                 name: String(t.name),
                 minutes: Number.isFinite(Number(t.minutes)) && Number(t.minutes) > 0 ? Number(t.minutes) : null,
-                // The task's own time, in minutes from midnight; null for a
-                // task with a day and no time, which is most of them.
-                startMinutes: t.startMinutes != null && Number.isFinite(Number(t.startMinutes))
-                    && Number(t.startMinutes) >= 0 && Number(t.startMinutes) < 24 * 60
-                    ? Math.round(Number(t.startMinutes))
-                    : null,
                 // A host that does not say gives only the tasks it wants shown.
                 shown: t.shown !== false,
                 assigneeIds: Array.isArray(t.assigneeIds) ? t.assigneeIds.map(String) : [],
-                // Nobody is on it and the reader made it (taskIsFor).
-                mine: t.mine === true,
                 // Ticked: the week strikes it through, the months leave it out.
                 completed: t.completed === true,
                 listId: t.listId ? String(t.listId) : '',
                 listName: t.listName ? String(t.listName) : '',
                 initials: t.initials ? String(t.initials).slice(0, 2) : '',
-                picture: typeof t.picture === 'string' && /^data:image\//.test(t.picture) ? t.picture : '',
                 icon: Array.isArray(t.icon)
                     ? t.icon.filter((shape) => Array.isArray(shape) && TASK_ICON_TAGS.includes(shape[0]))
                     : [],
             }));
-        const next = withHeldDayOrders(given);
-        const key = tasksKey(next);
-        if (key === calendarTasksKey && isInitialized) {
-            // The same tasks as were guessed here, now from the store.
-            settleTaskTimes();
-            return;
-        }
+        const key = JSON.stringify(next);
+        if (key === calendarTasksKey && isInitialized) return;
         calendarTasksKey = key;
-        holdJustDone(next);
         calendarTasks = next;
-        calendarTasksById = new Map(next.map((t) => [t.id, t]));
-        settleTaskTimes();
         if (!container || !isInitialized) return;
-        rerenderWeek();
-        if (tasksToPutFirst.size) putWaitingTasksFirst();
-    }
-
-    /** Tasks that were open and are now done: held among the open ones a moment. */
-    function holdJustDone(next) {
-        if (!isInitialized) return;
-        const ticked = next.filter((t) => {
-            const before = calendarTasksById.get(t.id);
-            return t.completed && before && !before.completed;
-        });
-        for (const t of next) if (!t.completed) justDoneTasks.delete(t.id);
-        if (!ticked.length) return;
-        ticked.forEach((t) => justDoneTasks.add(t.id));
-        setTimeout(() => {
-            ticked.forEach((t) => justDoneTasks.delete(t.id));
-            // Not in the middle of a drag: the next drawing folds them.
-            if (container && isInitialized && !isDragInProgress && !isWeekGoalDragInProgress) rerenderWeek();
-        }, JUST_DONE_MS);
-    }
-
-    function weekDoneOpen() {
-        try {
-            return localStorage.getItem(WEEK_DONE_OPEN_KEY) === '1';
-        } catch {
-            return false;
-        }
-    }
-
-    /**
-     * A day's done tasks, folded into one line under its open ones: "2 done".
-     * A press shows them on every day of the week, and "Hide done" folds them
-     * again. One setting for the week, kept on this device.
-     */
-    function createWeekDoneToggle(count) {
-        const da = currentLanguage === 'da';
-        const open = weekDoneOpen();
-        const toggle = document.createElement('button');
-        toggle.type = 'button';
-        toggle.className = 'plan-week-hidden-tasks plan-week-done-toggle';
-        toggle.setAttribute('aria-expanded', String(open));
-        toggle.textContent = open
-            ? (da ? 'Skjul færdige' : 'Hide done')
-            : (da ? `✓ ${count} færdig${count === 1 ? '' : 'e'}` : `✓ ${count} done`);
-        toggle.title = open
-            ? (da ? 'Fold de færdige opgaver væk i hele ugen.' : 'Fold the done tasks away on every day of the week.')
-            : (da ? 'Vis de færdige opgaver i hele ugen.' : 'Show the done tasks on every day of the week.');
-        ['pointerdown', 'mousedown', 'dblclick'].forEach(type =>
-            toggle.addEventListener(type, e => e.stopPropagation()));
-        toggle.addEventListener('click', e => {
-            e.stopPropagation();
-            try {
-                localStorage.setItem(WEEK_DONE_OPEN_KEY, open ? '0' : '1');
-            } catch { /* kept for this view only */ }
-            rerenderWeek();
-        });
-        return toggle;
+        renderCalendar();
+        renderWeekGoals();
+        scheduleLayoutRefresh();
     }
 
     // The mark of the task's list, as the board shows that list: its icon, or
     // its two letters when it has no icon. A task on no list gets a small
-    // open circle, so it reads as a task and not as a note: open, as the box
-    // of a task not yet done, not ticked.
+    // ticked circle, so it reads as a task and not as a note.
     function createTaskIcon(task) {
         const SVG = 'http://www.w3.org/2000/svg';
-        // A tool's logo (calendar-tasks.ts gives it as an image address).
-        if (task.picture && /^data:image\//.test(task.picture)) {
-            const img = document.createElement('img');
-            img.className = 'calendar-task-icon calendar-task-picture';
-            img.src = task.picture;
-            img.alt = '';
-            img.width = 12;
-            img.height = 12;
-            return img;
-        }
         if (!task.icon.length && task.initials) {
             const letters = document.createElement('span');
             letters.className = 'calendar-task-initials';
@@ -1347,7 +793,7 @@ const PlanModule = (function () {
         svg.setAttribute('aria-hidden', 'true');
         const shapes = task.icon.length
             ? task.icon
-            : [['circle', { cx: '12', cy: '12', r: '9' }]];
+            : [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'm8.5 12.5 2.5 2.5 4.5-5' }]];
         shapes.forEach(([tag, attrs]) => {
             const shape = document.createElementNS(SVG, tag);
             Object.entries(attrs || {}).forEach(([name, value]) => {
@@ -1409,17 +855,6 @@ const PlanModule = (function () {
         dayListFor = null;
         document.removeEventListener('keydown', onDayListKey, true);
         calendarContainer?.removeEventListener('scroll', closeWeekDayList);
-        calendarContainer?.removeEventListener('scroll', onHostedDayListScroll);
-    }
-
-    /**
-     * The week scrolled under the host's list. With the pointer on the list,
-     * the reader did not scroll it: a task ticked in the list makes the Due
-     * row shorter, and the week, drawn again, moves its hours. The list
-     * stays, for the next tick.
-     */
-    function onHostedDayListScroll() {
-        if (!dayListHeld) closeWeekDayList();
     }
 
     function onDayListKey(event) {
@@ -1437,8 +872,6 @@ const PlanModule = (function () {
             dayListOpenTimer = setTimeout(() => {
                 // Not while something is dragged, or another card is open.
                 if (isWeekGoalDragInProgress || isDragInProgress || roadmapCardEl || !el.isConnected) return;
-                // Nor on the row's lower edge, which sets its height.
-                if (calendarContainer?.matches('.plan-week-due-edge-hover, .plan-week-due-edge-dragging')) return;
                 openWeekDayList(dateKey, el);
             }, DAY_LIST_OPEN_MS);
         });
@@ -1469,7 +902,7 @@ const PlanModule = (function () {
             dayListHosted = true;
             dayListFor = dateKey;
             openDayTasks({ dateKey, title, taskIds: tasks.map((task) => task.id), anchor: taskAnchorOf(anchorEl) });
-            calendarContainer?.addEventListener('scroll', onHostedDayListScroll);
+            calendarContainer?.addEventListener('scroll', closeWeekDayList);
             return;
         }
 
@@ -1986,10 +1419,6 @@ const PlanModule = (function () {
     function applyStoragePrefix(prefix) {
         STORAGE_PREFIX = prefix;
         VIEW_MODE_KEY = STORAGE_PREFIX + 'calendar-view-mode';
-        WEEK_FOLDED_KEY = STORAGE_PREFIX + 'week-folded-rows';
-        WEEK_DONE_OPEN_KEY = STORAGE_PREFIX + 'week-done-open';
-        WEEK_DUE_HEIGHT_KEY = STORAGE_PREFIX + 'week-due-height';
-        WEEK_ALLDAY_ORDER_KEY = STORAGE_PREFIX + 'week-allday-order';
         WEEK_GOALS_KEY = STORAGE_PREFIX + 'week-goals';
         TASK_TIMES_KEY = STORAGE_PREFIX + 'task-times';
         NOTES_KEY = STORAGE_PREFIX + 'freeform-notes';
@@ -2022,8 +1451,6 @@ const PlanModule = (function () {
     let calendarCustomisations = { notes: {}, lines: {} };
     // Syncing on its own: see startCalendarAutoSync.
     let syncCalendarsNow = null;
-    // Adds a calendar from its address (addCalendarFeed); set in init.
-    let addCalendarFeedNow = null;
     let calendarSyncInFlight = null;
     let lastCalendarSyncStartedAt = 0;
     let calendarAutoSyncTimer = null;
@@ -2041,10 +1468,10 @@ const PlanModule = (function () {
         calendarTasksKey = '';
         goalPeopleKey = '';
         currentYear = new Date().getFullYear();
-        resetMonthsRangeToToday();
-        lastMonthScrollLeft = 0;
+        startMonth = new Date().getMonth();
+        startYear = currentYear;
         calendarViewMode = 'months';
-        weekStartDate = weekStartOf(new Date());
+        weekStartDate = getMondayOfWeek(new Date());
         weekGoalsByWeek = {};
         editingGoalId = null;
         freeformNotes = [];
@@ -2055,7 +1482,6 @@ const PlanModule = (function () {
         lastDeletedItem = null;
         undoStack = [];
         redoStack = [];
-        hostUndoAt = 0;
         calendars = [];
         calendarLastSync = null;
         calendarEventsCache = { notes: [], lines: [] };
@@ -2120,7 +1546,6 @@ const PlanModule = (function () {
         addGoalPerson = typeof opts.onAddPerson === 'function' ? opts.onAddPerson : null;
         pickGoalPerson = typeof opts.onPickGoalPerson === 'function' ? opts.onPickGoalPerson : null;
         changeTaskDue = typeof opts.onTaskDueChange === 'function' ? opts.onTaskDueChange : null;
-        changeTaskTime = typeof opts.onTaskTimeChange === 'function' ? opts.onTaskTimeChange : null;
         reorderDayTasks = typeof opts.onTaskReorder === 'function' ? opts.onTaskReorder : null;
         changeRoadmapItem = typeof opts.onRoadmapItemChange === 'function' ? opts.onRoadmapItemChange : null;
         editRoadmapItem = typeof opts.onRoadmapItemEdit === 'function' ? opts.onRoadmapItemEdit : null;
@@ -2132,38 +1557,8 @@ const PlanModule = (function () {
         closeDayTasks = typeof opts.onDayTasksClose === 'function' ? opts.onDayTasksClose : null;
         listCalendarChoices =
             typeof opts.onListCalendarChoices === 'function' ? opts.onListCalendarChoices : null;
-        searchCalendarEvents =
-            typeof opts.onSearchCalendarEvents === 'function' ? opts.onSearchCalendarEvents : null;
         readCalendarEvents =
             typeof opts.onReadCalendarEvents === 'function' ? opts.onReadCalendarEvents : null;
-        openEvent = typeof opts.onEventOpen === 'function' ? opts.onEventOpen : null;
-        // An event made in Months gets the board's mark, so Months, which
-        // shows marked events only, shows it.
-        // An event made in Months is for the whole day unless it says
-        // otherwise: Months has no hours to give it, and a time of 09:00
-        // chosen for the reader showed as "09" on the day.
-        createEvent = typeof opts.onEventCreate === 'function'
-            ? (request) => opts.onEventCreate({
-                ...request,
-                isAllDay: request.isAllDay ?? (calendarViewMode !== 'week' && request.startMinutes == null),
-                marked: calendarViewMode !== 'week',
-            })
-            : null;
-        peopleInListsMenu = opts.peopleInListsMenu === true;
-        deleteEvent = typeof opts.onEventDelete === 'function' ? opts.onEventDelete : null;
-        markEvent = typeof opts.onEventMark === 'function' ? opts.onEventMark : null;
-        moveEvent = typeof opts.onEventMove === 'function' ? opts.onEventMove : null;
-        copyEvent = typeof opts.onEventCopy === 'function' ? opts.onEventCopy : null;
-        eventToTask = typeof opts.onEventToTask === 'function' ? opts.onEventToTask : null;
-        taskToEvent = typeof opts.onTaskToEvent === 'function' ? opts.onTaskToEvent : null;
-        canTaskBeEvent = typeof opts.canTaskBeEvent === 'function' ? opts.canTaskBeEvent : null;
-        connectGoogleCalendar =
-            typeof opts.onConnectGoogleCalendar === 'function' ? opts.onConnectGoogleCalendar : null;
-        // A string, or { en, da } when the host has words of its own.
-        connectGoogleCalendarLabel = opts.connectGoogleCalendarLabel || null;
-        reconnectGoogleAccount =
-            typeof opts.onReconnectGoogleAccount === 'function' ? opts.onReconnectGoogleAccount : null;
-        openSettings = typeof opts.onOpenSettings === 'function' ? opts.onOpenSettings : null;
         boardSources = Array.isArray(opts.boardSources) ? opts.boardSources : [];
         toggleBoardSource =
             typeof opts.onBoardSourceToggle === 'function' ? opts.onBoardSourceToggle : null;
@@ -2188,24 +1583,14 @@ const PlanModule = (function () {
         } else {
             loadLanguage();
         }
-        translateStaticText();
         setupEventListeners();
         setupCanvasInteraction();
-        setupWeekDueResize();
         renderCalendar();
-        if (calendarViewMode === 'months') {
-            const now = new Date();
-            scrollMonthsTo(now.getMonth(), now.getFullYear(), 'auto', true);
-        }
         updatePeriodDisplay();
         updateViewModeButtons();
 
         // Delay initial render of freeform elements to ensure DOM is fully laid out
         setTimeout(() => {
-            if (calendarViewMode === 'months') {
-                const now = new Date();
-                scrollMonthsTo(now.getMonth(), now.getFullYear(), 'auto', true);
-            }
             renderFreeformElements();
             if (calendarViewMode === 'week') scrollWeekViewToTop();
         }, 100);
@@ -2222,24 +1607,16 @@ const PlanModule = (function () {
         const observeTarget = calendarContainer || container;
         if (!observeTarget || typeof ResizeObserver === 'undefined') return;
 
+        let lastWidth = 0;
         resizeObserver = new ResizeObserver((entries) => {
             const width = entries[0]?.contentRect.width ?? 0;
             if (width <= 0) return;
 
-            // The Months view is not drawn again: it has MONTHS_TO_RENDER
-            // months of a fixed width, whatever the width. A draw made the
-            // whole page flash when a sidebar or Settings opened or closed.
-            // The week's days are as wide as the calendar, in pixels: again
-            // now, in the same frame. A panel beside the calendar (a task
-            // opened) changes its width and not the window's, and the days
-            // kept the old width: seven days filled half the width, or two
-            // weeks showed when the panel closed.
-            if (calendarViewMode === 'week' && container) {
-                const grid = container.querySelector('.plan-calendar-grid.plan-week-grid--carousel');
-                if (grid) {
-                    setWeekDayStep(grid);
-                    applyWeekShift();
-                }
+            const widthDelta = lastWidth > 0 ? Math.abs(width - lastWidth) : 0;
+            lastWidth = width;
+
+            if (widthDelta > 200 && calendarViewMode === 'months') {
+                renderCalendar();
             }
             scheduleLayoutRefresh();
         });
@@ -2258,39 +1635,12 @@ const PlanModule = (function () {
     }
 
     function destroy() {
-        clearTimeout(weekNowTimer);
         if (!isInitialized) return;
-        toggleCalendarSidebar = null;
-        openNewItem = null;
-        copyEvent = null;
-        copiedEvent = null;
-        foundEvent = null;
-        document.removeEventListener('pointermove', noteLastPointer, true);
-        lastPointer = null;
-        if (titleAlignObserver) {
-            titleAlignObserver.disconnect();
-            titleAlignObserver = null;
-        }
-        cancelFreeformRender();
         if (onCalendarKeyDown) {
             document.removeEventListener('keydown', onCalendarKeyDown);
             onCalendarKeyDown = null;
         }
-        if (onWeekStartChange) {
-            window.removeEventListener(WEEK_START_EVENT, onWeekStartChange);
-            onWeekStartChange = null;
-        }
-        if (onPrefsChange) {
-            window.removeEventListener(PREFS_EVENT, onPrefsChange);
-            onPrefsChange = null;
-        }
-        if (onHolidaysChange && window.PlanCalendarHolidays) {
-            window.removeEventListener(window.PlanCalendarHolidays.HOLIDAYS_EVENT, onHolidaysChange);
-        }
-        onHolidaysChange = null;
         // Its listeners are on the document, which outlives the calendar.
-        activeEventDraft = null;
-        selectedCalendarEvent = null;
         closeRoadmapCard();
         closeEventCard();
         closeWeekDayList();
@@ -2323,47 +1673,34 @@ const PlanModule = (function () {
         return `
             <div class="plan-app-container">
                 <div class="plan-title-bar" data-tauri-drag-region="deep">
-                    <!-- The dates at the left; ‹ Today › in the middle, Week |
-                         Months just left of it; the buttons at the right,
-                         Settings first and + (a new event) last. -->
-                    <div class="plan-bar-start">
-                        <span class="plan-period-display">Jan – Jun 2026</span>
-                        <div class="plan-view-switcher" role="group" aria-label="Calendar view">
-                            <button type="button" class="plan-view-mode-btn" data-view="week">Week</button>
-                            <button type="button" class="plan-view-mode-btn active" data-view="months">Months</button>
-                        </div>
-                    </div>
-
                     <div class="plan-period-nav">
                         <button class="plan-nav-btn plan-prev-period-btn" title="Previous Period">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"></polyline></svg>
                         </button>
-                        <button type="button" class="plan-nav-btn plan-today-btn" title="Go to today">Today</button>
+                        <span class="plan-period-display">Jan – Jun 2026</span>
+                        <button class="plan-nav-btn plan-today-btn hidden" title="Go to Today">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        </button>
                         <button class="plan-nav-btn plan-next-period-btn" title="Next Period">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
                         </button>
                     </div>
 
+                    <div class="plan-view-switcher" role="group" aria-label="Calendar view">
+                        <button type="button" class="plan-view-mode-btn active" data-view="months">Months</button>
+                        <button type="button" class="plan-view-mode-btn" data-view="week">Week</button>
+                    </div>
+
                     <div class="plan-calendar-sync-nav">
-                        <button type="button" class="plan-nav-btn plan-settings-btn hidden" title="Settings" aria-label="Settings">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-                        </button>
+                        <div class="plan-calendar-toggles"></div>
                         <div class="plan-bar-search">
                             <button type="button" class="plan-nav-btn plan-bar-search-btn" title="Search" aria-label="Search">
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
                             </button>
                             <input type="text" class="plan-bar-search-input hidden" placeholder="Search..." aria-label="Search the calendar" autocomplete="off" spellcheck="false">
                         </div>
-                        <button class="plan-nav-btn plan-calendar-add-btn" title="Add Calendar" aria-label="Add Calendar">
+                        <button class="plan-nav-btn plan-calendar-add-btn" title="Add Calendar">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 19h6"/><path d="M16 2v4"/><path d="M19 16v6"/><path d="M21 12.598V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8.5"/><path d="M3 10h18"/><path d="M8 2v4"/></svg>
-                        </button>
-                        <div class="plan-calendar-toggles"></div>
-                        <button type="button" class="plan-nav-btn plan-calendar-sync-btn hidden" aria-label="Sync now">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
-                        </button>
-                        <button type="button" class="plan-nav-btn plan-event-add-btn hidden" title="New event" aria-label="New event">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-                            <span>Event</span>
                         </button>
                     </div>
                 </div>
@@ -2435,15 +1772,16 @@ const PlanModule = (function () {
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
                 </button>
             </div>
-            <!-- Calendars: a sidebar at the right, beside the calendar -->
+            <!-- Manage calendars: a drawer at the right, over a dimmed calendar -->
             <div class="plan-calendar-scrim hidden"></div>
-            <div class="plan-calendar-popover hidden" role="complementary" aria-label="Calendars">
+            <div class="plan-calendar-popover hidden" role="dialog" aria-label="Manage calendars">
                 <div class="plan-calendar-popover-header">
                     <div class="plan-calendar-drawer-heading">
-                        <span class="plan-calendar-popover-title">Calendars</span>
+                        <span class="plan-calendar-popover-title">Manage calendars</span>
                         <span class="plan-calendar-status"></span>
                     </div>
                     <span class="plan-calendar-help-icon">?</span>
+                    <button type="button" class="plan-calendar-drawer-close" aria-label="Close">×</button>
                 </div>
                 <div class="plan-calendar-help-content hidden">
                     <p>A calendar has a private address. Copy it from your calendar, and paste it below.</p>
@@ -2468,9 +1806,8 @@ const PlanModule = (function () {
                     <p>Keep the address to yourself. A person who has it can read the calendar.</p>
                 </div>
                 <div class="plan-calendar-popover-body">
-                    <div class="plan-calendar-roadmap-section hidden"></div>
                     <div class="plan-calendar-section-head">
-                        <span class="plan-calendar-added-title">Calendars</span>
+                        <span class="plan-calendar-added-title">Connected calendars</span>
                         <span class="plan-calendar-count"></span>
                     </div>
                     <div class="plan-calendar-list"></div>
@@ -2493,6 +1830,7 @@ const PlanModule = (function () {
                         <button type="button" class="plan-calendar-help-link">Where do I find the address?</button>
                         <button class="plan-calendar-add-save-btn">Add Calendar</button>
                     </div>
+                    <p class="plan-calendar-hint">Marked shows only events whose description starts with DH-TO-DO (REDD-DO also works). Use it to keep busy calendars calm.</p>
                     <div class="plan-calendar-sources hidden">
                         <div class="plan-calendar-section-head">
                             <span class="plan-calendar-added-title">From the planner</span>
@@ -2556,7 +1894,6 @@ const PlanModule = (function () {
             }
 
             loadWeekGoals();
-            loadWeekFolded();
             const calendarEventNotes = freeformNotes.filter(n => n.source === 'calendar').length;
             const calendarEventLines = freeformLines.filter(l => l.source === 'calendar').length;
             console.log('[Plan] Loaded data:', {
@@ -2675,13 +2012,6 @@ const PlanModule = (function () {
     // these, with the reader's changes to them put back on.
     function putCalendarEventsOnScreen(notes, lines) {
         const events = window.PlanCalendarEvents;
-        if (foundEvent) {
-            const others = (item) => item.calendarEventUid !== foundEvent.uid;
-            notes = notes.filter(others).concat(foundEvent.notes);
-            lines = lines.filter(others).concat(foundEvent.lines);
-        }
-        // For the Calendar app, which gives the alerts of events to the Mac.
-        window.dispatchEvent(new Event('plan-calendar-items'));
         freeformNotes = events.splitCalendarItems(freeformNotes).own
             .concat(events.applyCustomisations(notes, calendarCustomisations.notes));
         freeformLines = events.splitCalendarItems(freeformLines).own
@@ -2798,23 +2128,11 @@ const PlanModule = (function () {
         }, CALENDAR_AUTO_SYNC_MS);
         onCalendarReturn = () => {
             if (document.visibilityState === 'hidden' || !syncCalendarsNow) return;
-            repaintMonths();
             if (Date.now() - lastCalendarSyncStartedAt < CALENDAR_RETURN_SYNC_GAP_MS) return;
             syncCalendarsNow();
         };
         window.addEventListener('focus', onCalendarReturn);
         document.addEventListener('visibilitychange', onCalendarReturn);
-    }
-
-    /** The Mac's web view can leave the months unpainted when they were drawn
-        in a covered window, until a scroll. This is that scroll, by one pixel. */
-    function repaintMonths() {
-        if (!calendarContainer || calendarViewMode !== 'months') return;
-        const at = calendarContainer.scrollLeft;
-        calendarContainer.scrollLeft = at > 0 ? at - 1 : at + 1;
-        requestAnimationFrame(() => {
-            if (calendarContainer && calendarViewMode === 'months') calendarContainer.scrollLeft = at;
-        });
     }
 
     function stopCalendarAutoSync() {
@@ -2827,142 +2145,14 @@ const PlanModule = (function () {
         }
     }
 
-    /*
-     * The HTML of the board is written in English. In Danish, its words are
-     * put in here, once, before anything reads them. Each entry: a selector,
-     * then the Danish words for its text, title, aria-label and placeholder.
-     */
-    const STATIC_TEXT_DA = [
-        ['.plan-prev-period-btn', { title: 'Forrige periode' }],
-        ['.plan-today-btn', { text: 'I dag', title: 'Gå til i dag' }],
-        ['.plan-next-period-btn', { title: 'Næste periode' }],
-        ['.plan-view-switcher', { aria: 'Kalendervisning' }],
-        ['.plan-view-mode-btn[data-view="months"]', { text: 'Måneder' }],
-        ['.plan-view-mode-btn[data-view="week"]', { text: 'Uge' }],
-        ['.plan-event-add-btn', { title: 'Ny begivenhed', aria: 'Ny begivenhed' }],
-        ['.plan-event-add-btn > span', { text: 'Begivenhed' }],
-        ['.plan-bar-search-btn', { title: 'Søg', aria: 'Søg' }],
-        ['.plan-bar-search-input', { placeholder: 'Søg...', aria: 'Søg i kalenderen' }],
-        ['.plan-calendar-add-btn', { title: 'Tilføj kalender', aria: 'Tilføj kalender' }],
-        ['.plan-settings-btn', { title: 'Indstillinger', aria: 'Indstillinger' }],
-        ['.plan-week-goals-label', { text: 'Mål:' }],
-        ['.plan-week-goal-add-btn', { title: 'Tilføj mål', aria: 'Tilføj mål' }],
-        ['.plan-week-goal-text-input', { placeholder: 'Mål...' }],
-        ['.plan-week-goal-assignee-select', { aria: 'Tildel til' }],
-        ['.plan-week-goal-person-input', { placeholder: 'Personens navn...', aria: 'Personens navn' }],
-        ['.plan-week-goal-save-btn', { text: 'Tilføj' }],
-        ['.plan-week-goal-cancel-btn', { text: 'Annuller' }],
-        ['.plan-toolbar-btn[data-command="bold"]', { title: 'Fed' }],
-        ['.plan-toolbar-btn[data-command="italic"]', { title: 'Kursiv' }],
-        ['.plan-toolbar-btn[data-command="underline"]', { title: 'Understreget' }],
-        ['.plan-note-toolbar .plan-toolbar-color', { title: 'Tekstfarve' }],
-        ['.plan-toolbar-color-group', { title: 'Baggrundsfarve' }],
-        ['.plan-clear-bg-btn', { title: 'Fjern baggrund' }],
-        ['.plan-toolbar-snap', { title: 'Fastgør til datolinjen' }],
-        ['.plan-toolbar-snap > span', { text: 'Fastgør' }],
-        ['.plan-note-delete-btn', { title: 'Slet note' }],
-        ['.plan-line-label-field', { placeholder: 'Etiket...', title: 'Linjens etiket' }],
-        ['.plan-line-width-select', { title: 'Linjebredde' }],
-        ['.plan-line-width-select option[value="4"]', { text: 'Tynd' }],
-        ['.plan-line-width-select option[value="8"]', { text: 'Mellem' }],
-        ['.plan-line-width-select option[value="14"]', { text: 'Tyk' }],
-        ['.plan-line-toolbar .plan-toolbar-color', { title: 'Linjefarve' }],
-        ['.plan-line-delete-btn', { title: 'Slet linje' }],
-        ['.plan-calendar-popover', { aria: 'Administrer kalendere' }],
-        ['.plan-calendar-popover-title', { text: 'Administrer kalendere' }],
-        ['.plan-calendar-popover-body > .plan-calendar-section-head .plan-calendar-added-title', { text: 'Forbundne kalendere' }],
-        ['.plan-calendar-select-label', { text: 'Tilføj en kalender…' }],
-        ['.plan-calendar-search', { placeholder: 'Søg i kalendere...' }],
-        ['.plan-calendar-name-input', { placeholder: 'Kalenderens navn' }],
-        ['.plan-calendar-url-input', { placeholder: 'Kalenderens adresse (https:// eller webcal://)' }],
-        ['.plan-calendar-help-link', { text: 'Hvor finder jeg adressen?' }],
-        ['.plan-calendar-add-save-btn', { text: 'Tilføj kalender' }],
-        ['.plan-calendar-sources .plan-calendar-added-title', { text: 'Fra planlæggeren' }],
-        ['.plan-calendar-drawer-done', { text: 'Færdig' }],
-    ];
-
-    // The help for a pasted calendar address, in Danish. Our own words, no
-    // data: set as HTML.
-    const CALENDAR_HELP_DA = `
-        <p>En kalender har en privat adresse. Kopier den fra din kalender, og indsæt den nedenfor.</p>
-        <p><strong>Google Kalender</strong></p>
-        <ol>
-            <li>På calendar.google.com: peg på kalenderen i listen til venstre, og klik på ⋮</li>
-            <li>Klik på "Indstillinger og deling"</li>
-            <li>Gå ned til "Integrer kalender"</li>
-            <li>Kopier "Hemmelig adresse i iCal-format"</li>
-        </ol>
-        <p><strong>iCloud-kalender</strong></p>
-        <ol>
-            <li>I appen Kalender på en Mac: højreklik på kalenderen, og klik på "Del kalender…"</li>
-            <li>Sæt flueben ved "Offentlig kalender", og kopier linket</li>
-        </ol>
-        <p><strong>Outlook</strong></p>
-        <ol>
-            <li>På outlook.com: åbn Indstillinger, derefter Kalender, derefter "Delte kalendere"</li>
-            <li>Under "Udgiv en kalender": vælg kalenderen, og klik på Udgiv</li>
-            <li>Kopier ICS-linket</li>
-        </ol>
-        <p>Hold adressen for dig selv. En person, der har den, kan læse kalenderen.</p>`;
-
-    function translateStaticText() {
-        if (!container || currentLanguage !== 'da') return;
-        for (const [selector, words] of STATIC_TEXT_DA) {
-            const el = container.querySelector(selector);
-            if (!el) continue;
-            if (words.text != null) el.textContent = words.text;
-            if (words.title != null) el.title = words.title;
-            if (words.aria != null) el.setAttribute('aria-label', words.aria);
-            if (words.placeholder != null) el.placeholder = words.placeholder;
-        }
-        const help = container.querySelector('.plan-calendar-help-content');
-        if (help) help.innerHTML = CALENDAR_HELP_DA;
-    }
-
     function loadLanguage() {
         // Read language from shared key (set by main app)
         const saved = localStorage.getItem(SHARED_LANGUAGE_KEY);
         if (saved) currentLanguage = saved;
     }
 
-    function ownHistorySnapshot() {
-        const events = window.PlanCalendarEvents;
-        const ownNotes = events ? events.splitCalendarItems(freeformNotes).own : freeformNotes;
-        const ownLines = events ? events.splitCalendarItems(freeformLines).own : freeformLines;
-        return {
-            notes: JSON.parse(JSON.stringify(ownNotes)),
-            lines: JSON.parse(JSON.stringify(ownLines)),
-        };
-    }
-
-    // When the host last had a change of its own for Cmd+Z to take back (an
-    // event deleted or moved); 0 when it has none. See noteHostUndo.
-    let hostUndoAt = 0;
-
-    /** The host has such a change (true), or it was taken back (false). */
-    function noteHostUndo(waiting) {
-        hostUndoAt = waiting ? Date.now() : 0;
-    }
-
-    /** Whether the host's change is newer than the last step in this history. */
-    function hostUndoIsNewest() {
-        const last = undoStack[undoStack.length - 1];
-        return hostUndoAt > 0 && (!last || (last.at || 0) <= hostUndoAt);
-    }
-
-    /** The key is typed in a text box, which has an undo of its own. A note on
-        the board is not one: the history here is its undo. */
-    function keyIsForTextBox(event) {
-        const box = event.target && event.target.closest &&
-            event.target.closest('input, textarea, trix-editor, [contenteditable="true"]');
-        if (!box) return false;
-        if (box.tagName === 'INPUT') return !/^(checkbox|radio|range|color|button|submit)$/i.test(box.type);
-        if (box.tagName === 'TEXTAREA') return true;
-        return !(container && container.contains(box));
-    }
-
     function pushHistory() {
-        undoStack.push({ ...ownHistorySnapshot(), at: Date.now() });
+        undoStack.push({ notes: JSON.parse(JSON.stringify(freeformNotes)), lines: JSON.parse(JSON.stringify(freeformLines)) });
         if (undoStack.length > MAX_HISTORY) undoStack.shift();
         redoStack = [];
         updateUndoRedoButtons();
@@ -2975,7 +2165,7 @@ const PlanModule = (function () {
      * Cmd+Z and the undo button take it back as they do a note.
      */
     function pushMoveHistory(step) {
-        undoStack.push({ ...step, at: Date.now() });
+        undoStack.push(step);
         if (undoStack.length > MAX_HISTORY) undoStack.shift();
         redoStack = [];
         updateUndoRedoButtons();
@@ -2992,7 +2182,7 @@ const PlanModule = (function () {
             const task = calendarTasks.find(t => t.id === step.id);
             return task ? { kind: 'task', id: step.id, dateKey: task.dateKey } : null;
         }
-        return ownHistorySnapshot();
+        return { notes: JSON.parse(JSON.stringify(freeformNotes)), lines: JSON.parse(JSON.stringify(freeformLines)) };
     }
 
     function applyStep(step) {
@@ -3017,17 +2207,8 @@ const PlanModule = (function () {
             renderFreeformElements();
             return;
         }
-        const events = window.PlanCalendarEvents;
-        if (events) {
-            // Restore only the reader's own notes and lines; keep live calendar events intact.
-            const ownNotes = events.splitCalendarItems(step.notes).own;
-            const ownLines = events.splitCalendarItems(step.lines).own;
-            freeformNotes = ownNotes.concat(events.applyCustomisations(calendarEventsCache.notes, calendarCustomisations.notes));
-            freeformLines = ownLines.concat(events.applyCustomisations(calendarEventsCache.lines, calendarCustomisations.lines));
-        } else {
-            freeformNotes = step.notes;
-            freeformLines = step.lines;
-        }
+        freeformNotes = step.notes;
+        freeformLines = step.lines;
         saveData();
         renderFreeformElements();
     }
@@ -3041,7 +2222,7 @@ const PlanModule = (function () {
             const step = from.pop();
             const back = stepForNow(step);
             if (!back) continue;
-            to.push({ ...back, at: Date.now() });
+            to.push(back);
             applyStep(step);
             updateUndoRedoButtons();
             return true;
@@ -3438,11 +2619,6 @@ const PlanModule = (function () {
     // then eases in.
     let weekAllDayHeight = 0;
 
-    // The least height of the Due row: its name (11px of room and a line
-    // of 13px) and the zones' names under it (17px), with 2px between and
-    // 2px under.
-    const WEEK_DUE_ROW_LEAST = 46;
-
     function syncWeekAllDayRows() {
         const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
         const rows = container.querySelectorAll('.plan-week-allday-row');
@@ -3451,13 +2627,6 @@ const PlanModule = (function () {
         // note for the day is written, where a line is drawn across the days,
         // and where a thing is dropped to take its hours away.
         rows.forEach((row) => row.classList.add('plan-week-allday-row--synced'));
-        // Folded: a thin band (plan.css). Measured again when it opens.
-        if (weekFolded.due) {
-            if (spacer) spacer.style.display = 'block';
-            // The row's name was measured while it was hidden: measure again.
-            updateWeekHeadCover();
-            return;
-        }
 
         // Only the seven days in view say how tall the rows are. A day that
         // waits at the side, out of view, for the sideways scroll is drawn
@@ -3483,17 +2652,14 @@ const PlanModule = (function () {
                 if (child.offsetParent !== row) continue;
                 end = Math.max(end, child.offsetTop + child.offsetHeight);
             }
-            // Room for the row's name and, under it, the zones' names
-            // (plan.css, .plan-week-zone-names).
-            const floor = Math.max(remPx * 2, WEEK_DUE_ROW_LEAST);
             const least = style.boxSizing === 'border-box'
-                ? floor
-                : floor + padTop + padBottom + borders;
+                ? remPx * 2
+                : remPx * 2 + padTop + padBottom + borders;
             return Math.max(least, end ? end + padBottom + borders : 0);
         };
         let tallest = 0;
         rows.forEach((row) => { if (inView(row)) tallest = Math.max(tallest, needed(row)); });
-        if (tallest <= 0 && !weekDueHeight) return;
+        if (tallest <= 0) return;
 
         // No taller than four tasks and half a fifth: a day with more
         // scrolls in its own row, and the half shows there is more. A day
@@ -3501,12 +2667,8 @@ const PlanModule = (function () {
         // Measured on the tallest task: a task with a face is 2px taller
         // than one without, and measuring whichever came first made the cap
         // change from week to week.
-        // A height the reader set (setupWeekDueResize) is used as it is:
-        // more tasks than fit scroll in the row.
         const samples = Array.from(container.querySelectorAll('.plan-week-allday-row .plan-week-allday-item.calendar-task'));
-        if (weekDueHeight) {
-            tallest = Math.max(weekDueHeight, Math.max(remPx * 2, WEEK_DUE_ROW_LEAST));
-        } else if (samples.length) {
+        if (samples.length) {
             const style = getComputedStyle(samples[0].parentElement);
             const gap = parseFloat(style.rowGap) || 0;
             const taskHeight = Math.max(...samples.map(sample => sample.offsetHeight));
@@ -3542,182 +2704,6 @@ const PlanModule = (function () {
         if (grid) requestAnimationFrame(() => grid.classList.add('plan-week-grid--eased'));
     }
 
-    /*
-      The reader can drag the lower edge of the Due row to make it taller or
-      shorter. The height is kept on this device (as a folded row is). A
-      double-click on the edge gives the row its own height again: the
-      height its tasks need, up to four tasks and a half. A folded row is
-      dragged out the same way: past the least height of an open row, it
-      opens and follows the pointer.
-    */
-    let weekDueHeight = 0;
-    const WEEK_DUE_EDGE = 4; // px above and below the edge that take a press
-
-    // x and y in the calendar's unzoomed pixels (pointerX, pointerY).
-    function weekDueEdge(clientX, clientY) {
-        if (calendarViewMode !== 'week' || !container) return null;
-        const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
-        if (!grid) return null;
-        const g = rectOf(grid);
-        // Over the days only: the zones' names in the gutter end at the
-        // same line, and a press on them is for them.
-        const gutter = container.querySelector('.plan-week-time-gutter');
-        const left = gutter ? rectOf(gutter).right : g.left;
-        if (clientX < left || clientX > g.right) return null;
-        // The edge is the foot of the days' rows, not of the gutter's
-        // spacer: the rows have padding the spacer has not. The rows are all
-        // one height, so the first one in view says where it is.
-        for (const row of container.querySelectorAll('.plan-week-allday-row')) {
-            const r = rectOf(row);
-            if (r.height <= 0 || r.right <= g.left || r.left >= g.right) continue;
-            return Math.abs(clientY - r.bottom) > WEEK_DUE_EDGE ? null : { bottom: r.bottom, height: r.height };
-        }
-        return null;
-    }
-
-    function saveWeekDueHeight() {
-        try {
-            if (weekDueHeight) localStorage.setItem(WEEK_DUE_HEIGHT_KEY, String(weekDueHeight));
-            else localStorage.removeItem(WEEK_DUE_HEIGHT_KEY);
-        } catch {
-            /* private mode */
-        }
-    }
-
-    function setupWeekDueResize() {
-        const host = calendarContainer;
-        if (!host) return;
-        const HOVER = 'plan-week-due-edge-hover';
-        let dragging = false;
-
-        // Read once a frame, however often the pointer moves.
-        let hoverAt = null;
-        let hoverFrame = 0;
-        host.addEventListener('pointermove', (e) => {
-            if (dragging || e.buttons) return;
-            hoverAt = [pointerX(e), pointerY(e)];
-            if (hoverFrame) return;
-            hoverFrame = requestAnimationFrame(() => {
-                hoverFrame = 0;
-                if (dragging || !hoverAt) return;
-                host.classList.toggle(HOVER, Boolean(weekDueEdge(hoverAt[0], hoverAt[1])));
-            });
-        });
-        host.addEventListener('pointerleave', () => {
-            hoverAt = null;
-            if (!dragging) host.classList.remove(HOVER);
-        });
-
-        // While the edge is dragged, only the heights change, once a frame:
-        // the rows are not measured again until the drag ends.
-        const setHeights = (height) => {
-            const px = `${height}px`;
-            container.querySelectorAll('.plan-week-allday-row').forEach((row) => {
-                row.style.minHeight = px;
-                row.style.maxHeight = px;
-            });
-            const spacer = container.querySelector('.plan-week-allday-spacer');
-            if (spacer) spacer.style.minHeight = px;
-        };
-
-        host.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0) return;
-            const edge = weekDueEdge(pointerX(e), pointerY(e));
-            if (!edge) return;
-            e.preventDefault();
-            e.stopPropagation();
-            dragging = true;
-            const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
-            // The height follows the pointer, with no easing.
-            grid?.classList.remove('plan-week-grid--eased');
-            const startY = pointerY(e);
-            let startHeight = weekDueHeight || weekAllDayHeight || WEEK_DUE_ROW_LEAST;
-            let folded = weekFolded.due;
-            let opened = false;
-            const most = Math.max(WEEK_DUE_ROW_LEAST, Math.round(host.clientHeight * 0.7));
-            let moved = false;
-            let frame = 0;
-            const onMove = (ev) => {
-                const dy = pointerY(ev) - startY;
-                if (!moved && Math.abs(dy) < 2) return;
-                moved = true;
-                if (folded) {
-                    // The band is the row's name and padding-free; an open
-                    // row has padding. Open it once there is room for the
-                    // least open row, so it does not jump.
-                    const sample = container.querySelector('.plan-week-allday-row');
-                    grid?.classList.remove('plan-week-grid--due-folded');
-                    const style = sample ? getComputedStyle(sample) : null;
-                    const pad = style ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) : 0;
-                    if (edge.height + dy - pad < WEEK_DUE_ROW_LEAST) {
-                        grid?.classList.add('plan-week-grid--due-folded');
-                        return;
-                    }
-                    folded = false;
-                    opened = true;
-                    weekFolded.due = false;
-                    try {
-                        localStorage.setItem(WEEK_FOLDED_KEY, JSON.stringify(weekFolded));
-                    } catch {
-                        /* private mode */
-                    }
-                    const spacer = container.querySelector('.plan-week-allday-spacer');
-                    if (spacer) spacer.style.display = 'block';
-                    startHeight = Math.round(edge.height - pad);
-                }
-                const next = Math.round(Math.min(most, Math.max(WEEK_DUE_ROW_LEAST, startHeight + dy)));
-                if (next === weekDueHeight) return;
-                weekDueHeight = next;
-                if (frame) return;
-                frame = requestAnimationFrame(() => {
-                    frame = 0;
-                    setHeights(weekDueHeight);
-                });
-            };
-            const onUp = () => {
-                cancelAnimationFrame(frame);
-                frame = 0;
-                if (opened) {
-                    // The row's name says "Hide Due" again, and the rest
-                    // that a fold changes: drawn again, as a press on it does.
-                    renderCalendar();
-                } else if (moved && !folded) {
-                    syncWeekAllDayRows();
-                }
-                document.removeEventListener('pointermove', onMove, true);
-                document.removeEventListener('pointerup', onUp, true);
-                document.removeEventListener('pointercancel', onUp, true);
-                dragging = false;
-                host.classList.remove('plan-week-due-edge-dragging');
-                // The pointer is still on the edge.
-                host.classList.add(HOVER);
-                if (!moved) return;
-                saveWeekDueHeight();
-                if (grid) requestAnimationFrame(() => grid.classList.add('plan-week-grid--eased'));
-                renderFreeformElements();
-                // The click that ends the drag is not a click on what is under it.
-                const swallow = (ce) => { ce.stopPropagation(); ce.preventDefault(); };
-                document.addEventListener('click', swallow, { capture: true, once: true });
-                setTimeout(() => document.removeEventListener('click', swallow, true), 0);
-            };
-            host.classList.add('plan-week-due-edge-dragging');
-            document.addEventListener('pointermove', onMove, true);
-            document.addEventListener('pointerup', onUp, true);
-            document.addEventListener('pointercancel', onUp, true);
-        }, true);
-
-        host.addEventListener('dblclick', (e) => {
-            if (!weekDueEdge(pointerX(e), pointerY(e))) return;
-            e.preventDefault();
-            e.stopPropagation();
-            if (!weekDueHeight) return;
-            weekDueHeight = 0;
-            saveWeekDueHeight();
-            syncWeekAllDayRows();
-            renderFreeformElements();
-        }, true);
-    }
-
     function syncWeekGoalGutterSpacer() {
         syncWeekGoalRowHeights();
         drawWeekGoalBridges();
@@ -3738,42 +2724,9 @@ const PlanModule = (function () {
         const gutter = container.querySelector('.plan-week-time-gutter');
         const day = container.querySelector('.plan-week-day-column');
         if (!gutter || !day || typeof ResizeObserver === 'undefined') return;
-        weekHourGutterObserver = new ResizeObserver(() => {
-            const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
-            if (grid) setWeekDayStep(grid);
-            alignWeekHourGutter();
-            if (grid) setWeekStickyTops(grid);
-        });
+        weekHourGutterObserver = new ResizeObserver(() => alignWeekHourGutter());
         weekHourGutterObserver.observe(day);
         weekHourGutterObserver.observe(gutter);
-        // The rows that stay in view: a new height moves the ones under it.
-        day.querySelectorAll('.plan-week-day-header, .plan-week-roadmap-space, .plan-week-events-space, .plan-week-day-goals, .plan-week-allday-row')
-            .forEach(el => weekHourGutterObserver.observe(el));
-    }
-
-    // One day and the gap after it, worked out from the grid's width, the
-    // way the grid's columns are. The days at the sides are moved by this
-    // (plan.css). It was "-100% - 12px" of the day itself, and WebKit (the
-    // Mac app) takes 100% of a transform as the day's width rounded to a
-    // whole pixel: the week stood 3px to the right, and the last day's edge
-    // was cut off. Measured from the cards (drawWeekGoalBridges), it would
-    // come one frame late.
-    //
-    // The columns get the same width in pixels, from the same number. With
-    // "calc(100% …)" for the columns, the grid used its exact width and the
-    // step its width rounded to a pixel: the days stood a part of a pixel
-    // off where a scroll left them, and at rest they jumped back.
-    let weekColumnCount = 0;
-    function setWeekDayStep(grid) {
-        if (!grid.classList.contains('plan-week-grid--carousel')) return;
-        const width = grid.clientWidth;
-        if (!width) return;
-        const shown = weekVisibleDays();
-        const day = (width - WEEK_GUTTER - shown * WEEK_DAY_GAP) / shown;
-        const columns = `${WEEK_GUTTER}px repeat(${weekColumnCount}, ${day}px)`;
-        if (grid.style.gridTemplateColumns !== columns) grid.style.gridTemplateColumns = columns;
-        grid.style.setProperty('--week-day-step', `${day + WEEK_DAY_GAP}px`);
-        weekStepCache = day + WEEK_DAY_GAP;
     }
 
     function alignWeekHourGutter() {
@@ -3880,40 +2833,20 @@ const PlanModule = (function () {
 
     // "08:45 – 09:00": both ends with their minutes, so a block reads the same at each size.
     function formatWeekBlockHours(startMinutes, endMinutes) {
-        return `${formatClock(startMinutes)} – ${formatClock(endMinutes)}`;
+        const clock = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+        return `${clock(startMinutes)} – ${clock(endMinutes)}`;
     }
 
     function weekMinutesToTop(minutes) {
         return ((minutes - weekGridRange().start) / 60) * WEEK_VIEW_HOUR_HEIGHT;
     }
 
-    /*
-      The bottom of the rows over the hours in a day's column (its name, the
-      Roadmap, All-day, the goals, Due). They stay in view while the hours
-      scroll under them (see weekStickyTops), so a point above this line is
-      on those rows, even where the scrolled hours are behind them.
-    */
-    function weekRowsBottom(col) {
-        let bottom = -Infinity;
-        col.querySelectorAll(
-            '.plan-week-day-header, .plan-week-roadmap-space, .plan-week-events-space, ' +
-            '.plan-week-day-goals, .plan-week-allday-row'
-        ).forEach((el) => {
-            const r = rectOf(el);
-            if (r.height > 0) bottom = Math.max(bottom, r.bottom);
-        });
-        return bottom;
-    }
-
-    // The day and the time under the pointer, or null when it is not over a
-    // time grid, or is over the rows that cover the grid's top.
+    // The day and the time under the pointer, or null when it is not over a time grid.
     function findWeekTimeDropTarget(clientX, clientY) {
         const range = weekGridRange();
         for (const grid of container.querySelectorAll('.plan-week-time-grid')) {
             const rect = rectOf(grid);
             if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) continue;
-            const col = grid.closest('.plan-week-day-column');
-            if (col && clientY < weekRowsBottom(col)) return null;
             const raw = range.start + ((clientY - rect.top) / WEEK_VIEW_HOUR_HEIGHT) * 60;
             const minutes = Math.min(Math.max(snapWeekMinutes(raw), range.start), range.end - WEEK_BLOCK_SHORTEST_MINUTES);
             return { dateKey: grid.dataset.dateKey, minutes, grid };
@@ -3921,10 +2854,8 @@ const PlanModule = (function () {
         return null;
     }
 
-    // A pale block where the dragged thing will land. `like` is the dragged
-    // event's block: the pale block takes that event's colours, so it is
-    // clear which calendar's event moves. Goals and tasks keep the green.
-    function showWeekBlockGhost(target, durationMinutes, grabOffsetMinutes = 0, like = null) {
+    // A pale block where the dragged thing will land.
+    function showWeekBlockGhost(target, durationMinutes, grabOffsetMinutes = 0) {
         if (!target) {
             weekBlockGhostEl?.remove();
             weekBlockGhostEl = null;
@@ -3939,12 +2870,7 @@ const PlanModule = (function () {
         const end = Math.min(start + durationMinutes, range.end);
         weekBlockGhostEl.style.top = `${weekMinutesToTop(start)}px`;
         weekBlockGhostEl.style.height = `${Math.max(weekMinutesToTop(end) - weekMinutesToTop(start), 12)}px`;
-        weekBlockGhostEl.textContent = formatWeekBlockHours(start, (start + durationMinutes) % (24 * 60));
-        // `like` is an element, or colours read from one earlier.
-        const look = like ? (like instanceof Element ? getComputedStyle(like) : like) : null;
-        weekBlockGhostEl.style.borderColor = look ? look.borderTopColor : '';
-        weekBlockGhostEl.style.background = look ? `color-mix(in srgb, ${look.backgroundColor} 45%, transparent)` : '';
-        weekBlockGhostEl.style.color = look ? look.color : '';
+        weekBlockGhostEl.textContent = formatWeekBlockHours(start, end);
         if (weekBlockGhostEl.parentElement !== target.grid) target.grid.appendChild(weekBlockGhostEl);
     }
 
@@ -3963,13 +2889,8 @@ const PlanModule = (function () {
         return (task && task.minutes) || WEEK_TASK_DEFAULT_MINUTES;
     }
 
-    // Drawn again in the same frame: renderCalendar empties the grid, and the
-    // events and notes come back only with renderFreeformElements. Left to
-    // scheduleLayoutRefresh, they were gone for 50 ms, and the calendar
-    // flashed each time a task was added, ticked or deleted.
     function rerenderWeek() {
         renderCalendar();
-        renderFreeformElements();
         renderWeekGoals();
         scheduleLayoutRefresh();
     }
@@ -4010,8 +2931,9 @@ const PlanModule = (function () {
 
         const task = calendarTasks.find((t) => t.id === item.id);
         if (!task) return;
-        keepOldTaskTime(task.id, start, end);
-        putTaskTime(task, dateKey, start, null);
+        taskTimes[task.id] = { startMinutes: start, endMinutes: end };
+        saveTaskTimes();
+        moveTaskToDay(task, dateKey);
         rerenderWeek();
     }
 
@@ -4043,35 +2965,19 @@ const PlanModule = (function () {
         }
         const task = calendarTasks.find((t) => t.id === item.id);
         if (!task) return;
-        const hadTime = Boolean(taskTimeOf(task.id));
-        dropOldTaskTime(task.id);
-        // A task with no time, put on another day: the day alone, as before.
-        if (hadTime || task.startMinutes != null) putTaskTime(task, dateKey, null, null);
-        else moveTaskToDay(task, dateKey);
+        delete taskTimes[task.id];
+        saveTaskTimes();
+        moveTaskToDay(task, dateKey);
         rerenderWeek();
     }
 
     // The day whose header, day row or all-day row is under the pointer.
-    /** The All-day band of a day in the week: over the day's Due row. */
-    function findWeekAllDayBandTarget(clientX, clientY) {
-        const dateKey = weekDayKeyAtX(clientX);
-        const column = dateKey && container.querySelector(`.plan-week-day-column[data-date-key="${dateKey}"]`);
-        const due = column && column.querySelector('.plan-week-allday-row');
-        if (!column || !due) return null;
-        const top = rectOf(column).top;
-        const bottom = rectOf(due).top;
-        if (clientY < top - 4 || clientY >= bottom) return null;
-        const col = rectOf(column);
-        return { dateKey, anchor: { left: toScreen(col.left), right: toScreen(col.right), top: toScreen(top), bottom: toScreen(bottom) } };
-    }
-
     function findWeekDayRowTarget(clientX, clientY) {
         for (const col of container.querySelectorAll('.plan-week-day-column')) {
             const grid = col.querySelector('.plan-week-time-grid');
             const colRect = rectOf(col);
             const gridTop = grid ? rectOf(grid).top : colRect.bottom;
-            const rowsBottom = Math.max(gridTop, weekRowsBottom(col));
-            if (clientX >= colRect.left && clientX <= colRect.right && clientY >= colRect.top && clientY < rowsBottom) {
+            if (clientX >= colRect.left && clientX <= colRect.right && clientY >= colRect.top && clientY < gridTop) {
                 return { dateKey: col.dataset.dateKey, element: col.querySelector('.plan-week-allday-row') };
             }
         }
@@ -4131,67 +3037,17 @@ const PlanModule = (function () {
         weekTaskDropLineEl.style.top = `${top}px`;
     }
 
-    // The tasks in a day's row, put in the order given without a new draw.
-    // Answers false when the row does not show each of them.
-    function moveWeekRowTasks(dateKey, ids) {
-        const row = container.querySelector(`.plan-week-allday-row[data-date-key="${dateKey}"]`);
-        if (!row) return false;
-        const chips = new Map(
-            [...row.querySelectorAll('.plan-week-allday-item.calendar-task[data-task-id]')]
-                .map((chip) => [chip.dataset.taskId, chip]),
-        );
-        if (chips.size !== ids.length || !ids.every((id) => chips.has(id))) return false;
-        const place = document.createComment('');
-        row.insertBefore(place, chips.values().next().value);
-        ids.forEach((id) => row.insertBefore(chips.get(id), place));
-        place.remove();
-        return true;
-    }
-
     // The tasks of the day in the order given, here at once; the host writes it.
     function reorderWeekDay(dateKey, ids) {
         if (!reorderDayTasks) return;
-        calendarTasks = withDayOrder(calendarTasks, ids);
-        // What the host gives next is compared with the tasks as they are now.
-        calendarTasksKey = tasksKey(calendarTasks);
-        holdDayOrder(dateKey, ids);
-        // The tasks of the row alone are moved; the week is not drawn again.
-        if (!moveWeekRowTasks(dateKey, ids)) rerenderWeek();
+        const rank = new Map(ids.map((id, i) => [id, i]));
+        const inDay = calendarTasks.filter((t) => rank.has(t.id))
+            .sort((a, b) => rank.get(a.id) - rank.get(b.id));
+        let n = 0;
+        calendarTasks = calendarTasks.map((t) => (rank.has(t.id) ? inDay[n++] : t));
+        rerenderWeek();
         Promise.resolve(reorderDayTasks(dateKey, ids)).catch((err) => {
             console.error('[Plan] Could not write the order of the tasks:', err);
-        });
-    }
-
-    // For the host: a task it has just made from an event dropped on a day's
-    // Due row. It goes first among the day's tasks, as a task taken out of
-    // the hours does, so the reader sees that it landed there. The host
-    // gives the task a moment later (setTasks); the wish waits for it, for
-    // a few seconds at most.
-    const tasksToPutFirst = new Map();
-    const PUT_FIRST_WAIT_MS = 10000;
-
-    function putTaskFirst(taskId, dateKey) {
-        if (!taskId || !dateKey) return;
-        const id = String(taskId);
-        clearTimeout(tasksToPutFirst.get(id)?.timer);
-        const timer = setTimeout(() => tasksToPutFirst.delete(id), PUT_FIRST_WAIT_MS);
-        tasksToPutFirst.set(id, { dateKey: String(dateKey), timer });
-        putWaitingTasksFirst();
-    }
-
-    function putWaitingTasksFirst() {
-        if (!isInitialized || !reorderDayTasks) return;
-        tasksToPutFirst.forEach((wish, id) => {
-            const task = calendarTasksById.get(id);
-            if (!task || task.dateKey !== wish.dateKey) return;
-            clearTimeout(wish.timer);
-            tasksToPutFirst.delete(id);
-            // The day's row, as a drop in it reads it (startWeekBlockDrag).
-            const ids = calendarTasks
-                .filter((t) => t.dateKey === wish.dateKey && !taskTimeOf(t.id) && taskShown(t))
-                .map((t) => t.id);
-            if (!ids.includes(id) || ids[0] === id) return;
-            reorderWeekDay(wish.dateKey, [id, ...ids.filter((each) => each !== id)]);
         });
     }
 
@@ -4233,24 +3089,7 @@ const PlanModule = (function () {
             const isTaskChip = !isBlock && el.classList.contains('calendar-task');
             // A task dropped in a day's row goes to the place it is dropped at.
             const taskOrdering = item.kind === 'task' && Boolean(reorderDayTasks);
-            // A task taken out of the hours goes first in the row it is
-            // dropped on, wherever the pointer is: the reader sees at the top
-            // of the list that it landed there. The line shows it at the top.
-            const rowOrderY = (y) => (isBlock && item.kind === 'task' ? -Infinity : y);
             let held = isTaskChip && !carried ? { x: startX - rectOf(el).left, y: startY - rectOf(el).top } : null;
-            // A task that can be an event: over the All-day band it shows
-            // as a bar there, and dropped there the host makes the event.
-            const canBeEvent = item.kind === 'task' && Boolean(taskToEvent) && Boolean(canTaskBeEvent) && canTaskBeEvent(item.id);
-            const bandOf = (x, y) => (canBeEvent ? findWeekAllDayBandTarget(x, y) : null);
-            let bandKey = null;
-            const markBand = (band) => {
-                const key = band ? band.dateKey : null;
-                if (key === bandKey) return;
-                bandKey = key;
-                const task = calendarTasks.find((t) => t.id === item.id);
-                weekAllDayDrop = key ? { dateKey: key, title: task ? task.name : '', color: null } : null;
-                drawWeekAllDay();
-            };
 
             const cleanup = () => {
                 isWeekGoalDragInProgress = false;
@@ -4262,7 +3101,6 @@ const PlanModule = (function () {
                 showWeekTaskDropLine(null);
                 showWeekBlockGhost(null);
                 clearWeekGoalDropHighlight();
-                markBand(null);
             };
 
             const onMove = (moveEvent) => {
@@ -4299,34 +3137,26 @@ const PlanModule = (function () {
                     chip.style.left = `${moveEvent.clientX + 10}px`;
                     chip.style.top = `${moveEvent.clientY + 10}px`;
                 }
-                const band = bandOf(pointerX(moveEvent), pointerY(moveEvent));
-                markBand(band);
-                const timeTarget = band ? null : findWeekTimeDropTarget(pointerX(moveEvent), pointerY(moveEvent));
+                const timeTarget = findWeekTimeDropTarget(pointerX(moveEvent), pointerY(moveEvent));
                 showWeekBlockGhost(timeTarget, weekItemDuration(item), grabOffsetMinutes);
-                const rowTarget = timeTarget || band ? null : findWeekDayRowTarget(pointerX(moveEvent), pointerY(moveEvent));
+                const rowTarget = timeTarget ? null : findWeekDayRowTarget(pointerX(moveEvent), pointerY(moveEvent));
                 setWeekGoalDropHighlight(rowTarget?.element || null);
                 showWeekTaskDropLine(
                     taskOrdering && rowTarget?.element,
-                    taskOrdering && rowTarget?.element && weekRowTaskOrder(rowTarget.element, item.id, rowOrderY(pointerY(moveEvent)))
+                    taskOrdering && rowTarget?.element && weekRowTaskOrder(rowTarget.element, item.id, pointerY(moveEvent))
                 );
             };
 
             const onUp = (upEvent) => {
                 if (dragging) {
                     upEvent.preventDefault();
-                    const band = bandOf(pointerX(upEvent), pointerY(upEvent));
-                    if (band) {
-                        cleanup();
-                        taskToEvent(item.id, band.dateKey, band.anchor);
-                        return;
-                    }
                     const timeTarget = findWeekTimeDropTarget(pointerX(upEvent), pointerY(upEvent));
                     const rowTarget = timeTarget ? null : findWeekDayRowTarget(pointerX(upEvent), pointerY(upEvent));
                     const barTarget = timeTarget || rowTarget || item.kind !== 'goal'
                         ? null
                         : findWeekGoalDropTarget(pointerX(upEvent), pointerY(upEvent));
                     const order = taskOrdering && rowTarget?.element
-                        ? weekRowTaskOrder(rowTarget.element, item.id, rowOrderY(pointerY(upEvent))).ids
+                        ? weekRowTaskOrder(rowTarget.element, item.id, pointerY(upEvent)).ids
                         : null;
                     cleanup();
                     if (timeTarget) placeWeekItemAtTime(item, timeTarget.dateKey, timeTarget.minutes - grabOffsetMinutes);
@@ -4335,11 +3165,7 @@ const PlanModule = (function () {
                         const before = task
                             ? calendarTasks.filter((t) => t.dateKey === rowTarget.dateKey && !taskTimeOf(t.id) && taskShown(t)).map((t) => t.id).join()
                             : '';
-                        // A task of this row put at another place in it:
-                        // only the order changes, and nothing else is drawn.
-                        const stays = task && task.dateKey === rowTarget.dateKey
-                            && task.startMinutes == null && !taskTimeOf(task.id);
-                        if (!stays) takeWeekItemTimeAway(item, rowTarget.dateKey);
+                        takeWeekItemTimeAway(item, rowTarget.dateKey);
                         if (order && order.join() !== before) reorderWeekDay(rowTarget.dateKey, order);
                     }
                     else if (barTarget) takeWeekItemTimeAway(item, barTarget.dateKey);
@@ -4453,58 +3279,21 @@ const PlanModule = (function () {
             goal.endMinutes = endMinutes;
             saveWeekGoals();
         } else {
-            // A new length is the task's new Duration; a new start alone is not.
-            const was = taskTimeOf(item.id);
-            const length = endMinutes - startMinutes;
-            const sized = !was || was.endMinutes - was.startMinutes !== length;
-            keepOldTaskTime(item.id, startMinutes, endMinutes);
-            const task = calendarTasksById.get(item.id);
-            if (task) putTaskTime(task, null, startMinutes, sized ? length : null);
+            taskTimes[item.id] = { startMinutes, endMinutes };
+            saveTaskTimes();
         }
         renderWeekBlocks();
     }
 
-    // The place, the height and the hours of a block. A goal and a task are as
-    // tall as their time, as an event is: the name keeps to the lines there is
-    // room for, and the hours show when a line is left. Made taller for its
-    // words, a task of half an hour looked like one of a whole hour. The
-    // reader's own note has no box to be too short, and grows with its words.
+    // The place, the height and the hours of a block. Never shorter than its words.
     function sizeWeekBlock(el, startMinutes, endMinutes) {
         el.style.top = `${weekMinutesToTop(startMinutes)}px`;
         el.style.height = `${weekMinutesToTop(endMinutes) - weekMinutesToTop(startMinutes)}px`;
         const timeEl = el.querySelector('.plan-week-block-time');
         if (timeEl) timeEl.textContent = formatWeekBlockHours(startMinutes, endMinutes);
-        if (!el.classList.contains('plan-week-block--note')) {
-            fitWeekBlockWords(el, timeEl);
-            return;
-        }
         if (el.isConnected && el.scrollHeight > el.clientHeight + 1) {
             el.style.height = `${el.scrollHeight + 2}px`;
         }
-    }
-
-    // The line height and the padding with the border of a block (plan.css).
-    const WEEK_BLOCK_LINE = 14;
-    const WEEK_BLOCK_CHROME = 11;
-    const WEEK_BLOCK_CHROME_SHORT = 2;
-    // One line of words: a quarter of an hour alone is too thin to read.
-    const WEEK_BLOCK_LEAST = WEEK_BLOCK_LINE + WEEK_BLOCK_CHROME_SHORT;
-
-    function fitWeekBlockWords(el, timeEl) {
-        const titleEl = el.querySelector('.plan-week-block-title');
-        if (!titleEl) return;
-        const height = Math.max(parseFloat(el.style.height) || 0, WEEK_BLOCK_LEAST);
-        el.style.height = `${height}px`;
-        const short = height < WEEK_BLOCK_CHROME + WEEK_BLOCK_LINE;
-        el.classList.toggle('plan-week-block--short', short);
-        const room = height - (short ? WEEK_BLOCK_CHROME_SHORT : WEEK_BLOCK_CHROME);
-        const lines = Math.max(1, Math.floor(room / WEEK_BLOCK_LINE));
-        titleEl.style.webkitLineClamp = String(lines);
-        titleEl.classList.toggle('plan-week-block-title--one-line', lines === 1);
-        titleEl.style.marginTop = short ? `${Math.floor((room - WEEK_BLOCK_LINE) / 2)}px` : '';
-        if (!timeEl) return;
-        const used = el.isConnected ? Math.max(1, Math.round(titleEl.offsetHeight / WEEK_BLOCK_LINE)) : 1;
-        timeEl.style.display = used >= lines ? 'none' : '';
     }
 
     function createWeekBlock(item, label, startMinutes, endMinutes, iconEl) {
@@ -4513,7 +3302,7 @@ const PlanModule = (function () {
         el.dataset.dragLabel = label;
         if (item.kind === 'note') el.dataset.noteId = item.id;
         if (item.kind === 'goal') el.dataset.goalId = item.id;
-        el.title = tx('Drag to move. Drag the top or the bottom edge to change the time.', 'Træk for at flytte. Træk i den øverste eller nederste kant for at ændre tiden.');
+        el.title = 'Drag to move. Drag the top or the bottom edge to change the time.';
 
         const top = document.createElement('div');
         top.className = 'plan-week-block-handle plan-week-block-handle--top';
@@ -4861,7 +3650,7 @@ const PlanModule = (function () {
     function drawWeekGoalBridges() {
         const grid = container.querySelector('.plan-calendar-grid');
         if (!grid) return;
-        grid.querySelectorAll(':scope > .plan-week-bridge-layer, .plan-week-goal-bridge').forEach((el) => el.remove());
+        grid.querySelectorAll('.plan-week-goal-bridge').forEach((piece) => piece.remove());
         if (calendarViewMode !== 'week') return;
 
         const columns = container.querySelectorAll('.plan-week-day-column');
@@ -4870,16 +3659,10 @@ const PlanModule = (function () {
         // from two cards, so it is the step the week scrolls by exactly.
         const step = columns.length > 1
             ? rectOf(columns[1]).left - rectOf(columns[0]).left
-            : rectOf(columns[0]).width + WEEK_DAY_GAP;
+            : rectOf(columns[0]).width + 12;
         grid.style.setProperty('--week-day-step', `${step}px`);
 
-        // The pieces are on a layer that sticks at the top of the grid as
-        // the goals' row does (plan.css): placed by where the bar is in its
-        // row, which stays put however far the hours have scrolled.
-        const tops = weekStickyTops(grid);
-        const layer = document.createElement('div');
-        layer.className = 'plan-week-bridge-layer';
-        let layerBottom = 0;
+        const gridTop = rectOf(grid).top;
         container.querySelectorAll('.plan-week-goal-pill--span').forEach((bar) => {
             // The last day of a goal has nothing to its right.
             if (bar.classList.contains('plan-week-goal-pill--span-last')) return;
@@ -4888,33 +3671,20 @@ const PlanModule = (function () {
             if (!next || !next.classList.contains('plan-week-day-column')) return;
 
             const barRect = rectOf(bar);
-            const row = bar.closest('.plan-week-day-goals');
-            const top = tops.goals + (row ? barRect.top - rectOf(row).top : 0);
             const piece = document.createElement('div');
             piece.className = 'plan-week-goal-bridge';
             // From the inner edge of this card to the inner edge of the next:
             // the two borders and the gap between them.
             // A pixel of slack at each end, so that a card edge on a half
             // pixel leaves no line of its own between the two.
-            // With no gap between the days (only the line at the left of
-            // each card), the piece covers that line and no more: the bars
-            // are see-through, and an overlap showed as a darker stripe.
-            const nextCard = next.querySelector('.plan-week-day-card');
-            const line = nextCard ? nextCard.clientLeft : 0;
-            const gapped = next.offsetLeft - (column.offsetLeft + column.offsetWidth) > 1;
-            const from = column.offsetLeft + column.offsetWidth - (gapped ? 2 : 0);
+            const from = column.offsetLeft + column.offsetWidth - 2;
             piece.style.left = `${from}px`;
-            piece.style.width = `${next.offsetLeft + (gapped ? 2 : line) - from}px`;
-            piece.style.top = `${top}px`;
+            piece.style.width = `${next.offsetLeft + 2 - from}px`;
+            piece.style.top = `${barRect.top - gridTop}px`;
             piece.style.height = `${barRect.height}px`;
             piece.style.background = window.getComputedStyle(bar).backgroundColor;
-            layer.appendChild(piece);
-            layerBottom = Math.max(layerBottom, top + barRect.height);
+            grid.appendChild(piece);
         });
-        if (layer.childElementCount) {
-            layer.style.height = `${layerBottom}px`;
-            grid.appendChild(layer);
-        }
         // New pieces where the days have slid to.
         applyWeekShift();
     }
@@ -5130,67 +3900,13 @@ const PlanModule = (function () {
         updateWeekGoalsVisibility();
     }
 
-    function resetMonthsRangeToToday() {
-        const { month, year } = resetMonthsRangeTo(new Date());
-        return { todayMonth: month, todayYear: year };
-    }
-
-    // The months drawn around a day's month, as around today's.
-    function resetMonthsRangeTo(day) {
-        const first = new Date(day.getFullYear(), day.getMonth() - MONTHS_BEFORE, 1);
-        startMonth = first.getMonth();
-        startYear = first.getFullYear();
-        monthsDrawn = MONTHS_TO_RENDER;
-        return { month: day.getMonth(), year: day.getFullYear() };
-    }
-
-    /** How far down the months are to be for today's row to be in view: as
-        they are when it is in view already, else with it in the middle. */
-    function monthsTopForToday() {
-        const row = container.querySelector(`.plan-day-row[data-date-key="${formatDateKey(new Date())}"]`);
-        const at = calendarContainer.scrollTop;
-        if (!row) return at;
-        const box = rectOf(calendarContainer);
-        const day = rectOf(row);
-        const head = container.querySelector('.plan-month-header');
-        const top = box.top + (head ? rectOf(head).height : 0);
-        if (day.top >= top && day.bottom <= box.bottom) return at;
-        return Math.max(0, at + (day.top + day.bottom) / 2 - (top + box.bottom) / 2);
-    }
-
-    /** `today`: down to today's row too, not only across to the month. */
-    function scrollMonthsTo(month, year, behavior = 'auto', today = false) {
-        if (!calendarContainer || calendarViewMode !== 'months') return;
-        const col = container.querySelector(`.plan-month-column[data-month="${month}"][data-year="${year}"]`);
-        if (!col) return;
-        clearTimeout(scrollTimeout);
-        const top = today ? monthsTopForToday() : calendarContainer.scrollTop;
-        if (behavior === 'smooth') {
-            calendarContainer.scrollTo({ left: col.offsetLeft, top, behavior: 'smooth' });
-        } else {
-            calendarContainer.scrollLeft = col.offsetLeft;
-            calendarContainer.scrollTop = top;
-            lastMonthScrollLeft = calendarContainer.scrollLeft;
-        }
-        updatePeriodDisplay();
-    }
-
     function setCalendarViewMode(mode) {
         if (mode !== 'months' && mode !== 'week') return;
         if (calendarViewMode === mode) return;
 
-        clearTimeout(scrollTimeout);
         calendarViewMode = mode;
-        let monthTarget = null;
         if (mode === 'week') {
-            // Back to the week the reader was on, not to today: Today and the
-            // arrows are there for that. Lined up again, in case the first
-            // day of the week was changed meanwhile.
-            weekStartDate = weekStartFor(weekStartDate);
-        } else {
-            // The month of the week the reader was on: its middle day, so a
-            // week across two months opens at the one with most of it.
-            monthTarget = resetMonthsRangeTo(phoneWeek() ? weekStartDate : addDays(weekStartDate, 3));
+            weekStartDate = weekStartFor(new Date());
         }
         try {
             localStorage.setItem(VIEW_MODE_KEY, mode);
@@ -5201,54 +3917,13 @@ const PlanModule = (function () {
         updateViewModeButtons();
         renderCalendar();
         renderFreeformElements();
-        if (calendarContainer) {
-            if (mode === 'months' && monthTarget) {
-                calendarContainer.scrollTop = 0;
-                const today = new Date();
-                const todaysWeek = formatDateKey(weekStartFor(today)) === formatDateKey(weekStartDate);
-                if (todaysWeek) scrollMonthsTo(today.getMonth(), today.getFullYear(), 'auto', true);
-                else scrollMonthsTo(monthTarget.month, monthTarget.year);
-            } else {
-                calendarContainer.scrollLeft = 0;
-            }
-        }
         updatePeriodDisplay();
+        if (calendarContainer) {
+            calendarContainer.scrollLeft = 0;
+        }
         if (mode === 'week') {
             requestAnimationFrame(() => scrollWeekViewToTop());
         }
-    }
-
-    /**
-     * The months in the bar start where the calendar starts: in Week at the
-     * first day, right of the hours; in Months at the grid's left edge. The
-     * hours get wider with more time zones, so this is measured, and again
-     * when the hours or the window change size. Never left of where the bar
-     * puts it (the Calendar app keeps room there for the window's buttons).
-     */
-    let titleAlignObserver = null;
-    let titleAlignWatched = new WeakSet();
-    function alignTitleToGrid() {
-        if (!container) return;
-        const display = container.querySelector('.plan-period-display');
-        const edgeEl = calendarViewMode === 'week'
-            ? container.querySelector('.plan-week-time-gutter-header, .plan-week-time-gutter')
-            : container.querySelector('.plan-calendar-container');
-        if (!display || !edgeEl) return;
-        if (typeof ResizeObserver !== 'undefined') {
-            if (!titleAlignObserver) {
-                titleAlignObserver = new ResizeObserver(() => alignTitleToGrid());
-                titleAlignWatched = new WeakSet();
-            }
-            [edgeEl, container].forEach(el => {
-                if (titleAlignWatched.has(el)) return;
-                titleAlignWatched.add(el);
-                titleAlignObserver.observe(el);
-            });
-        }
-        const edge = calendarViewMode === 'week' ? rectOf(edgeEl).right : rectOf(edgeEl).left;
-        const was = parseFloat(display.style.marginLeft) || 0;
-        const shift = Math.max(0, was + edge - rectOf(display).left);
-        if (Math.abs(shift - was) > 0.5) display.style.marginLeft = `${shift}px`;
     }
 
     // Calendar functions
@@ -5259,7 +3934,6 @@ const PlanModule = (function () {
         // window went to another view. A timer of this file can still run
         // after that, and there is nothing left to write on.
         if (!display) return;
-        requestAnimationFrame(alignTitleToGrid);
 
         if (calendarViewMode === 'week') {
             // While the days slide, the week that is mostly in view.
@@ -5269,15 +3943,16 @@ const PlanModule = (function () {
             const month = date => months[date.getMonth()].slice(0, 3);
             const startYear = weekStartDate_.getFullYear();
             const endYear = weekEnd.getFullYear();
-            // As Google's: the month and year ("December 2026"); two months
-            // short ("Nov – Dec 2026"); two years on both ends ("Dec 2026 –
-            // Jan 2027"). The days are over the columns already.
+            // Short: "19 – 25 Oct", "28 Sep – 4 Oct". The year only when
+            // it is not this year, and on both ends when the week spans two.
             if (startYear !== endYear) {
-                display.textContent = `${month(weekStartDate_)} ${startYear} – ${month(weekEnd)} ${endYear}`;
-            } else if (weekStartDate_.getMonth() !== weekEnd.getMonth()) {
-                display.textContent = `${month(weekStartDate_)} – ${month(weekEnd)} ${endYear}`;
+                display.textContent = `${weekStartDate_.getDate()} ${month(weekStartDate_)} ${startYear} – ${weekEnd.getDate()} ${month(weekEnd)} ${endYear}`;
             } else {
-                display.textContent = `${months[weekEnd.getMonth()]} ${endYear}`;
+                const start = weekStartDate_.getMonth() === weekEnd.getMonth()
+                    ? `${weekStartDate_.getDate()}`
+                    : `${weekStartDate_.getDate()} ${month(weekStartDate_)}`;
+                const year = startYear === new Date().getFullYear() ? '' : ` ${startYear}`;
+                display.textContent = `${start} – ${weekEnd.getDate()} ${month(weekEnd)}${year}`;
             }
 
             if (todayBtn) {
@@ -5285,8 +3960,7 @@ const PlanModule = (function () {
                 const todayKey = formatDateKey(new Date());
                 const isCurrentWeek =
                     todayKey >= formatDateKey(weekStartDate_) && todayKey <= formatDateKey(weekEnd);
-                // Always there, as Google's: only a little quieter on this week.
-                todayBtn.classList.toggle('is-current', isCurrentWeek);
+                todayBtn.classList.toggle('hidden', isCurrentWeek);
             }
             return;
         }
@@ -5324,14 +3998,25 @@ const PlanModule = (function () {
             lastVisible = columns[columns.length - 1];
         }
 
+        const firstMonth = parseInt(firstVisible.dataset.month);
         const firstYear = parseInt(firstVisible.dataset.year);
+        const lastMonth = parseInt(lastVisible.dataset.month);
         const lastYear = parseInt(lastVisible.dataset.year);
 
-        // The month columns already carry their own names, so the bar shows the
-        // level above them — the year (or year span), matching Week view.
-        display.textContent = firstYear === lastYear
-            ? String(firstYear)
-            : `${firstYear} – ${lastYear}`;
+        const months = currentLanguage === 'da' ? MONTHS_DA : MONTHS_EN;
+        const firstMonthShort = months[firstMonth].slice(0, 3);
+        const lastMonthShort = months[lastMonth].slice(0, 3);
+
+        // Format: "Jan - Jun 2026" or "Dec 2025 - Jan 2026" if spanning years
+        // On mobile, drop the year when same year to save space
+        const isMobile = window.innerWidth <= 768;
+        if (firstYear === lastYear) {
+            display.textContent = isMobile
+                ? `${firstMonthShort} – ${lastMonthShort}`
+                : `${firstMonthShort} – ${lastMonthShort} ${firstYear}`;
+        } else {
+            display.textContent = `${firstMonthShort} ${firstYear} – ${lastMonthShort} ${lastYear}`;
+        }
 
         // Show/hide "Go to Today" button based on whether today's month is visible
         if (todayBtn) {
@@ -5352,7 +4037,11 @@ const PlanModule = (function () {
                 }
             });
 
-            todayBtn.classList.toggle('is-current', isTodayVisible);
+            if (isTodayVisible) {
+                todayBtn.classList.add('hidden');
+            } else {
+                todayBtn.classList.remove('hidden');
+            }
         }
     }
 
@@ -5360,10 +4049,6 @@ const PlanModule = (function () {
         // Nothing to draw on: the calendar was taken off the page (destroy).
         const grid = container && container.querySelector('.plan-calendar-grid');
         if (!grid) return;
-        // A draw of the week keeps the hours where they were: the grid is
-        // empty for a moment, and the scroll would go back to the top.
-        const keepTop = calendarViewMode === 'week' && calendarContainer ? calendarContainer.scrollTop : null;
-        const keepLeft = calendarViewMode === 'months' && calendarContainer ? calendarContainer.scrollLeft : null;
         grid.innerHTML = '';
         grid.classList.toggle('plan-week-grid', calendarViewMode === 'week');
         // Its counts are of the tasks in view, which this draw may change.
@@ -5372,20 +4057,15 @@ const PlanModule = (function () {
 
         if (calendarViewMode === 'week') {
             renderWeekView(grid);
-            markWeekEdges(grid);
             renderWeekGoals();
-            if (keepTop !== null && calendarContainer.scrollTop !== keepTop) {
-                calendarContainer.scrollTop = keepTop;
-                updateWeekHeadCover();
-            }
             return;
         }
 
-        // Render the months drawn before (monthsDrawn) starting from startMonth/startYear
+        // Render MONTHS_TO_RENDER months starting from startMonth/startYear
         let month = startMonth;
         let year = startYear;
 
-        for (let i = 0; i < monthsDrawn; i++) {
+        for (let i = 0; i < MONTHS_TO_RENDER; i++) {
             grid.appendChild(createMonthColumn(month, year));
             month++;
             if (month > 11) {
@@ -5395,10 +4075,7 @@ const PlanModule = (function () {
         }
 
         // Update the grid template for the number of months
-        grid.style.gridTemplateColumns = `repeat(${monthsDrawn}, 240px)`;
-        if (keepLeft !== null && calendarContainer.scrollLeft !== keepLeft) {
-            calendarContainer.scrollLeft = keepLeft;
-        }
+        grid.style.gridTemplateColumns = `repeat(${MONTHS_TO_RENDER}, 240px)`;
     }
 
     function renderWeekView(grid) {
@@ -5408,54 +4085,31 @@ const PlanModule = (function () {
         const carousel = first < 0;
         grid.classList.toggle('plan-week-grid--carousel', carousel);
         grid.classList.toggle('plan-week-grid--eased', weekAllDayHeight > 0);
-        grid.classList.toggle('plan-week-grid--roadmap-folded', weekFolded.roadmap);
-        grid.classList.toggle('plan-week-grid--due-folded', weekFolded.due);
         // How many days are out of sight at the left: the days, the roadmap
         // and the goals' bridges are moved left by that many (plan.css).
         grid.style.setProperty('--week-buffer', String(-first));
         weekStepCache = 0;
         // Seven days fill the width (three on a phone, see phoneWeek). The
-        // hidden days are as wide, outside it. WEEK_DAY_GAP after each day.
+        // hidden days are as wide, outside it. 12px of gap after each day.
         const shown = weekVisibleDays();
-        weekColumnCount = last - first + 1;
-        WEEK_GUTTER = WEEK_GUTTER_BASE + ZONE_COLUMN_PX * shownExtraZones().length;
         grid.style.gridTemplateColumns = carousel
-            ? `${WEEK_GUTTER}px repeat(${weekColumnCount}, calc((100% - ${WEEK_GUTTER}px - ${shown * WEEK_DAY_GAP}px) / ${shown}))`
+            ? `${WEEK_GUTTER}px repeat(${last - first + 1}, calc((100% - ${WEEK_GUTTER}px - ${shown * 12}px) / ${shown}))`
             : `${WEEK_GUTTER}px repeat(7, minmax(0, 1fr))`;
-        // In pixels, once the grid has a width (setWeekDayStep).
-        setWeekDayStep(grid);
-        // Each in its own place in the grid's one row: the layers of bars
-        // (drawWeekRoadmap, drawWeekAllDay, drawWeekGoalBridges) span the
-        // row too, and an item placed by the grid itself would go round them.
-        const gutterEl = createWeekTimeGutter();
-        gutterEl.style.gridArea = '1 / 1';
-        grid.appendChild(gutterEl);
+        grid.appendChild(createWeekTimeGutter());
 
         for (let i = first; i <= last; i++) {
-            const col = createWeekDayColumn(addDays(weekStartDate, i));
-            col.style.gridArea = `1 / ${i - first + 2}`;
-            grid.appendChild(col);
+            grid.appendChild(createWeekDayColumn(addDays(weekStartDate, i)));
         }
         applyWeekShift();
         // A new gutter starts with no shift. Once it is drawn, the observer
         // lines it up (it reports once on observe) and again on each resize.
         requestAnimationFrame(watchWeekHourGutter);
-        // Now, so the bars do not blink out for a frame; again once laid out.
-        drawWeekRoadmap();
         requestAnimationFrame(drawWeekRoadmap);
-        // The new rows go down to where the old ones were now, not a frame on.
-        updateWeekHeadCover();
         requestAnimationFrame(updateWeekHeadCover);
     }
 
     // The column at the left: the hours, and the names of the rows above them.
-    // Each extra time zone (shownExtraZones) adds a column of hours to it.
-    const WEEK_GUTTER_BASE = 46;
-    const ZONE_COLUMN_PX = 38;
-    // The gap between two days (plan.css has it too, in the week grid's gap). It
-    // was 12px: other calendars have a line between the days and no gap.
-    const WEEK_DAY_GAP = 0;
-    let WEEK_GUTTER = WEEK_GUTTER_BASE;
+    const WEEK_GUTTER = 60;
 
     // ---- Sideways scroll, a day at a time ----
     //
@@ -5465,10 +4119,6 @@ const PlanModule = (function () {
     // go (its momentum); those are not followed but read, to know where the
     // flick would stop, and the glide goes to the day nearest that.
     let weekShiftPx = 0;         // how far the days have slid, to later days > 0
-    // The glide's spring, per ms: about a third of a second to a day from rest.
-    const WEEK_GLIDE_STIFFNESS = 0.014;
-    // The softest it gets after a flick: about a second to rest.
-    const WEEK_GLIDE_SOFTEST = 0.006;
     let weekStepCache = 0;
     const weekWheel = {
         lastAt: 0,               // time of the last wheel event
@@ -5480,9 +4130,6 @@ const PlanModule = (function () {
         idleTimer: null,
         glide: null,             // { frame, from, to, start, duration, slope }
         shownOffset: 0,          // the days the title is ahead of the drawn week
-        tailUntil: 0,            // the end of a flick's momentum may still come until then
-        tailSign: 0,
-        tailAbs: 0,
     };
 
     /** One day's width and the gap after it. Measured once per drawing of
@@ -5491,7 +4138,7 @@ const PlanModule = (function () {
     function weekColumnStep() {
         if (weekStepCache) return weekStepCache;
         const col = container.querySelector('.plan-week-day-column');
-        weekStepCache = col ? rectOf(col).width + WEEK_DAY_GAP : 0;
+        weekStepCache = col ? rectOf(col).width + 12 : 0;
         return weekStepCache;
     }
     window.addEventListener('resize', () => { weekStepCache = 0; });
@@ -5509,10 +4156,8 @@ const PlanModule = (function () {
         for (const el of grid.children) {
             if (el.classList.contains('plan-week-day-column') ||
                 el.classList.contains('plan-week-roadmap-layer') ||
-                el.classList.contains('plan-week-allday-layer') ||
-                el.classList.contains('plan-week-bridge-layer')) {
+                el.classList.contains('plan-week-goal-bridge')) {
                 el.style.translate = x;
-                if (el.weekSticky) keepWeekBarWords(el);
             }
         }
         const step = weekColumnStep();
@@ -5520,30 +4165,6 @@ const PlanModule = (function () {
         if (offset !== weekWheel.shownOffset) {
             weekWheel.shownOffset = offset;
             updatePeriodDisplay(offset);
-        }
-    }
-
-    /*
-     * The words of a bar that reaches past the days on show stay in sight
-     * while the days slide, as in Apple's Calendar: the name keeps to the
-     * left edge of the days, and a Roadmap bar's "until" to the right edge,
-     * until the bar's own end pushes them out. They were put there only
-     * when the days came to rest, and jumped. Each is moved with its own
-     * `translate`, from the place the drawing gave it: no layout.
-     */
-    function keepWeekBarWords(layer) {
-        const { left: seenLeft, right: seenRight, bars } = layer.weekSticky;
-        for (const b of bars) {
-            if (b.name) {
-                const want = Math.max(0, Math.min(seenLeft + weekShiftPx - b.left, b.width - 56));
-                const move = want - b.padLeft;
-                b.name.style.translate = Math.abs(move) > 0.05 ? `${move}px 0` : '';
-            }
-            if (b.until) {
-                const want = Math.max(0, Math.min(b.left + b.width - (seenRight + weekShiftPx), b.width - 56));
-                const move = b.padRight - want;
-                b.until.style.translate = Math.abs(move) > 0.05 ? `${move}px 0` : '';
-            }
         }
     }
 
@@ -5558,26 +4179,9 @@ const PlanModule = (function () {
         });
     }
 
-    // The first and the last day on show get the round corners of the
-    // week (plan.css). The days out of sight at the sides are drawn too, so
-    // the first and last in the page are not them.
-    function markWeekEdges(grid) {
-        const first = formatDateKey(weekStartDate);
-        const last = formatDateKey(addDays(weekStartDate, weekVisibleDays() - 1));
-        grid.querySelectorAll('.plan-week-day-column').forEach((col) => {
-            col.classList.toggle('is-week-first', col.dataset.dateKey === first);
-            col.classList.toggle('is-week-last', col.dataset.dateKey === last);
-        });
-    }
-
     function shiftWeekByDays(days) {
         const top = calendarContainer.scrollTop;
         const barWeekBefore = getCurrentWeekKey();
-        // A day on screen, and where it is, to put it at the same place once
-        // the week is drawn again. The days were slid by whole steps of a
-        // measured width; the new layout can put them a part of a pixel off
-        // that (zoom, rounding), and at rest that showed as a small jump back.
-        const anchor = weekAnchorColumn();
         weekStartDate = addDays(weekStartDate, days);
         if (getCurrentWeekKey() !== barWeekBefore) hideWeekGoalForm();
         weekShiftPx -= days * (weekColumnStep() || 0);
@@ -5585,25 +4189,7 @@ const PlanModule = (function () {
         renderCalendar();
         renderFreeformElements();
         updatePeriodDisplay();
-        if (anchor) {
-            const col = container.querySelector(`.plan-week-day-column[data-date-key="${anchor.key}"]`);
-            const off = col ? rectOf(col).left - anchor.left : 0;
-            if (off && Math.abs(off) < 4) {
-                weekShiftPx += off;
-                applyWeekShift();
-            }
-        }
         calendarContainer.scrollTop = top;
-    }
-
-    /** The first whole day right of the hours, and its left edge. */
-    function weekAnchorColumn() {
-        if (!container) return null;
-        for (const col of container.querySelectorAll('.plan-week-day-column')) {
-            const left = rectOf(col).left;
-            if (left >= WEEK_GUTTER - 1 && col.dataset.dateKey) return { key: col.dataset.dateKey, left };
-        }
-        return null;
     }
 
     /** The farthest the days may slide before the week must be drawn again. */
@@ -5635,41 +4221,41 @@ const PlanModule = (function () {
             restWeekScroll();
             return;
         }
-        // A critically damped spring to the day, from the speed the days
-        // have: it comes to rest with no end to see, as Apple's does. A
-        // curve of a set length (a cubic) ran at a steady slowing and then
-        // stopped: the stop showed. The spring's stiffness is kept between
-        // two bounds, so that it never goes past the day (not under
-        // speed / distance) and does not speed up after the fingers let go
-        // (not over twice that): that looked like a second slide. But never
-        // so soft that a slow flick takes seconds to come to rest.
+        // Thrown: as long as it takes to slow evenly from the flick's speed
+        // to rest on the day: twice the time the way would take at that
+        // speed. So the glide starts at the very speed the days had and only
+        // ever slows; held shorter, it had to speed up after the fingers let
+        // go, and the end looked like a second slide. Not thrown: a short
+        // settle from rest.
         const speed = Math.abs(velocity);
         const towards = Math.sign(velocity) === Math.sign(distance);
-        const reach = Math.abs(distance);
-        const v0 = towards ? speed : 0;
-        let omega = WEEK_GLIDE_STIFFNESS;
-        if (v0 > 0.05) {
-            omega = Math.max(v0 / reach, Math.min(omega, Math.max((2 * v0) / reach, WEEK_GLIDE_SOFTEST)));
+        let duration;
+        if (speed > 0.05 && towards) {
+            duration = Math.min(1600, Math.max(220, (2 * Math.abs(distance)) / speed));
+            // A short way at speed: no slower start than the flick's, and
+            // no steeper than a curve that keeps on slowing (3).
+            duration = Math.min(duration, (3 * Math.abs(distance)) / speed);
+        } else {
+            duration = Math.min(360, Math.max(200, 140 + Math.sqrt(Math.abs(distance)) * 10));
         }
-        // The way left is (reach + c·t)·e^(−ωt).
-        const c = omega * reach - v0;
-        const sign = Math.sign(distance);
-        const glide = { to, start: performance.now(), frame: 0 };
+        // The start's slope, in the cubic's own units: 2 slows evenly, 3
+        // slows sooner; past 3 it would go beyond the day and come back.
+        const slope = towards ? Math.min(3, (speed * duration) / Math.abs(distance)) : 0;
+        const glide = { from, to, start: performance.now(), duration, slope, frame: 0 };
         weekWheel.glide = glide;
         const frame = (now) => {
             if (weekWheel.glide !== glide) return;
             // A frame's time can be a little before the glide began.
-            const t = Math.max(0, now - glide.start);
-            const left = (reach + c * t) * Math.exp(-omega * t);
-            // Under a third of a pixel, or far too long: there.
-            if (left > 0.3 && t < 2400) {
-                weekShiftPx = to - sign * left;
-                applyWeekShift();
+            const t = Math.min(1, Math.max(0, (now - glide.start) / glide.duration));
+            const t2 = t * t;
+            const t3 = t2 * t;
+            const eased = (t3 - 2 * t2 + t) * glide.slope + (-2 * t3 + 3 * t2);
+            weekShiftPx = glide.from + (glide.to - glide.from) * eased;
+            applyWeekShift();
+            if (t < 1) {
                 glide.frame = requestAnimationFrame(frame);
                 return;
             }
-            weekShiftPx = to;
-            applyWeekShift();
             weekWheel.glide = null;
             restWeekScroll();
         };
@@ -5730,16 +4316,6 @@ const PlanModule = (function () {
         weekWheel.lastAbs = abs;
         weekWheel.sign = sign;
 
-        // The last of a flick's momentum, after a pause: small events the
-        // same way. Followed, they moved the days off their day, and they
-        // sprang back. A real new push is bigger than the momentum was.
-        if (!weekWheel.coasting && now < weekWheel.tailUntil && sign === weekWheel.tailSign &&
-            abs <= weekWheel.tailAbs * 1.15 + 1) {
-            weekWheel.tailUntil = now + 400;
-            weekWheel.tailAbs = abs;
-            return;
-        }
-        weekWheel.tailUntil = 0;
         if (weekWheel.coasting) {
             // The rest of the momentum is not followed; a new push is.
             if (sameRun && abs <= lastAbs * 1.15 + 1) {
@@ -5811,11 +4387,6 @@ const PlanModule = (function () {
             weekWheel.idleTimer = null;
             const coasted = weekWheel.coasting;
             weekWheel.coasting = false;
-            if (coasted) {
-                weekWheel.tailUntil = performance.now() + 400;
-                weekWheel.tailSign = weekWheel.sign;
-                weekWheel.tailAbs = weekWheel.lastAbs;
-            }
             weekWheel.run = [];
             // The speed is the last event's, from before the pause: old.
             // Left in, it sent the days on a day more once a flick's glide
@@ -5896,200 +4467,6 @@ const PlanModule = (function () {
         glideWeekTo(weekRestFor(projected, step, Math.sign(velocity)), velocity);
     }
 
-    /*
-      The view zone (see CalendarSync): the zone the week's hours are in,
-      as in Apple Calendar. A small button over the hours names it; its
-      menu has the device's zone, the zones picked before, and a search of
-      all of them, each with its offset from UTC.
-    */
-    const VIEW_ZONE_RECENT_KEY = 'redd-plan-view-zone-recent';
-
-    function zoneOffsetLabel(zone, at = new Date()) {
-        try {
-            const part = new Intl.DateTimeFormat('en-GB', { timeZone: zone, timeZoneName: 'shortOffset' })
-                .formatToParts(at)
-                .find(p => p.type === 'timeZoneName');
-            return part ? part.value : '';
-        } catch {
-            return '';
-        }
-    }
-
-    function zoneCityName(zone) {
-        return zone.split('/').pop().replace(/_/g, ' ');
-    }
-
-    function readRecentZones() {
-        try {
-            const list = JSON.parse(localStorage.getItem(VIEW_ZONE_RECENT_KEY) || '[]');
-            return Array.isArray(list) ? list.filter(z => typeof z === 'string').slice(0, 5) : [];
-        } catch {
-            return [];
-        }
-    }
-
-    function setViewZone(zone) {
-        const sync = window.CalendarSync;
-        if (!sync || !sync.VIEW_ZONE_KEY) return;
-        const device = sync.deviceZone();
-        try {
-            if (!zone || zone === device) localStorage.removeItem(sync.VIEW_ZONE_KEY);
-            else localStorage.setItem(sync.VIEW_ZONE_KEY, zone);
-            if (zone && zone !== device) {
-                const recent = [zone, ...readRecentZones().filter(z => z !== zone)].slice(0, 5);
-                localStorage.setItem(VIEW_ZONE_RECENT_KEY, JSON.stringify(recent));
-            }
-        } catch {
-            /* private mode */
-        }
-        // The events' days and hours are worked out again in the new zone.
-        window.dispatchEvent(new CustomEvent('plan-view-zone', { detail: { zone: sync.viewZone() } }));
-        renderCalendar();
-        renderFreeformElements();
-        if (syncCalendarsNow) syncCalendarsNow();
-    }
-
-    let allTimeZones = null;
-    function listTimeZones() {
-        if (!allTimeZones) {
-            allTimeZones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
-            const device = window.CalendarSync ? window.CalendarSync.deviceZone() : 'UTC';
-            if (!allTimeZones.includes(device)) allTimeZones = [device, ...allTimeZones];
-            if (!allTimeZones.includes('UTC')) allTimeZones = [...allTimeZones, 'UTC'];
-        }
-        return allTimeZones;
-    }
-
-    let viewZoneQuery = '';
-
-    function createViewZoneButton() {
-        const sync = window.CalendarSync;
-        if (!sync || typeof sync.viewZone !== 'function') return null;
-        const zone = sync.viewZone();
-        const picked = sync.pickedViewZone();
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'plan-view-zone-btn' + (picked ? ' is-picked' : '');
-        button.dataset.menuAlign = 'left';
-        const offset = zoneOffsetLabel(zone);
-        button.title = tx(`Time zone: ${zone} (${offset}). Click to change`, `Tidszone: ${zone} (${offset}). Klik for at skifte`);
-        const label = document.createElement('span');
-        label.className = 'plan-toolbar-pill-label';
-        // The city, as in Apple Calendar ("London"): "GMT+0" said little.
-        label.textContent = zoneCityName(zone);
-        button.appendChild(label);
-        ['pointerdown', 'mousedown', 'dblclick'].forEach(type =>
-            button.addEventListener(type, e => e.stopPropagation()));
-        button.addEventListener('click', e => {
-            e.stopPropagation();
-            if (button.dataset.dragged === '1') return;
-            if (toolbarMenu && toolbarMenu.key === 'zone') {
-                closeToolbarMenu(false);
-                return;
-            }
-            viewZoneQuery = '';
-            openToolbarMenu('zone', button, fillViewZoneMenu, e.detail === 0 ? 0 : -1);
-        });
-        return button;
-    }
-
-    function fillViewZoneMenu(menu) {
-        const device = window.CalendarSync.deviceZone();
-        fillZoneMenu(menu, {
-            current: window.CalendarSync.viewZone(),
-            onPick: zone => setViewZone(zone === device ? null : zone),
-        });
-    }
-
-    /** The search of all zones. `current` has the tick; `onPick` gets the zone picked. */
-    function fillZoneMenu(menu, { current, onPick, skip = [] }) {
-        const sync = window.CalendarSync;
-        const device = sync.deviceZone();
-        const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-        const row = (zone, words) => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            const on = zone === current;
-            button.className = 'plan-list-menu-item' + (on ? ' is-on' : '');
-            button.setAttribute('role', 'menuitemradio');
-            button.setAttribute('aria-checked', String(on));
-            const count = listMenuCount(null);
-            count.textContent = zoneOffsetLabel(zone);
-            button.append(listMenuName(words), count, listMenuTick());
-            button.title = zone;
-            button.addEventListener('click', e => {
-                e.stopPropagation();
-                closeToolbarMenu(true);
-                onPick(zone);
-            });
-            return button;
-        };
-        const heading = words => {
-            const head = document.createElement('div');
-            head.className = 'plan-list-menu-heading is-static';
-            head.textContent = words;
-            return head;
-        };
-        const search = document.createElement('label');
-        search.className = 'plan-list-menu-search';
-        search.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.value = viewZoneQuery;
-        input.placeholder = tx('Search time zones', 'Søg i tidszoner');
-        input.setAttribute('aria-label', input.placeholder);
-        input.autocomplete = 'off';
-        input.spellcheck = false;
-        search.appendChild(input);
-        const items = document.createElement('div');
-        items.className = 'plan-list-menu-items';
-        const draw = () => {
-            items.replaceChildren();
-            const query = fold(viewZoneQuery.trim());
-            if (!query) {
-                if (!skip.includes(device)) {
-                    items.appendChild(heading(tx('This device', 'Denne enhed')));
-                    items.appendChild(row(device, zoneCityName(device)));
-                }
-                const recent = readRecentZones().filter(z => z !== device && sync.isTimeZone(z) && !skip.includes(z));
-                if (current && current !== device && !recent.includes(current)) recent.unshift(current);
-                if (recent.length) {
-                    items.appendChild(heading(tx('Recent', 'Senest brugt')));
-                    recent.forEach(z => items.appendChild(row(z, zoneCityName(z))));
-                }
-                items.appendChild(heading(tx('All time zones', 'Alle tidszoner')));
-            }
-            const matches = listTimeZones().filter(z => !skip.includes(z)).filter(z => !query ||
-                fold(z.replace(/_/g, ' ')).includes(query) ||
-                fold(zoneOffsetLabel(z)).includes(query));
-            matches.forEach(z => items.appendChild(row(z, z.replace(/_/g, ' '))));
-            if (!matches.length) {
-                const none = document.createElement('div');
-                none.className = 'plan-list-menu-none';
-                none.textContent = tx('No time zones match', 'Ingen tidszoner passer');
-                items.appendChild(none);
-            }
-        };
-        input.addEventListener('input', () => {
-            viewZoneQuery = input.value;
-            draw();
-        });
-        input.addEventListener('keydown', e => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                items.querySelector('.plan-list-menu-item')?.click();
-            }
-            if (e.key === 'Home' || e.key === 'End') e.stopPropagation();
-        });
-        menu.classList.add('plan-toolbar-menu--lists');
-        menu.append(search, items);
-        draw();
-        requestAnimationFrame(() => {
-            input.focus({ preventScroll: true });
-            items.querySelector('.plan-list-menu-item.is-on')?.scrollIntoView?.({ block: 'nearest' });
-        });
-    }
-
     function createWeekTimeGutter() {
         const gutter = document.createElement('div');
         gutter.className = 'plan-week-time-gutter';
@@ -6097,17 +4474,12 @@ const PlanModule = (function () {
         const headerSpacer = document.createElement('div');
         headerSpacer.className = 'plan-week-time-gutter-header';
         gutter.appendChild(headerSpacer);
-        const extras = shownExtraZones();
 
         const roadmapSpacer = weekRoadmapSpace();
         if (roadmapSpacer) {
-            roadmapSpacer.appendChild(weekRowLabel('Roadmap', 'Roadmap', 'roadmap', WEEK_ROADMAP_ICON));
+            roadmapSpacer.appendChild(weekRowLabel('Roadmap', 'Roadmap'));
             gutter.appendChild(roadmapSpacer);
         }
-
-        const eventsSpacer = weekEventsSpace();
-        eventsSpacer.appendChild(weekRowLabel('All-day', 'Hele dagen'));
-        gutter.appendChild(eventsSpacer);
 
         const dayGoalsSpacer = document.createElement('div');
         dayGoalsSpacer.className = 'plan-week-day-goals-spacer';
@@ -6119,19 +4491,7 @@ const PlanModule = (function () {
             alldaySpacer.style.display = 'block';
             alldaySpacer.style.minHeight = `${weekAllDayHeight}px`;
         }
-        alldaySpacer.appendChild(weekRowLabel('Due', 'Frist', 'due'));
-        // The zones' names, at the foot of the rows: each stands right
-        // over its column of hours.
-        const zoneButton = createViewZoneButton();
-        if (zoneButton) {
-            const zoneNames = document.createElement('div');
-            zoneNames.className = 'plan-week-zone-names';
-            if (!phoneWeek()) zoneNames.appendChild(createAddZoneButton());
-            extras.forEach(zone => zoneNames.appendChild(createExtraZoneButton(zone)));
-            zoneNames.appendChild(zoneButton);
-            if (!phoneWeek()) makeZonesDraggable(zoneNames);
-            alldaySpacer.appendChild(zoneNames);
-        }
+        alldaySpacer.appendChild(weekRowLabel('Due', 'Frist'));
         gutter.appendChild(alldaySpacer);
 
         const hours = document.createElement('div');
@@ -6143,466 +4503,16 @@ const PlanModule = (function () {
             label.textContent = formatMinutesAsTime(hour * 60);
             hours.appendChild(label);
         }
-        // The extra zones' hours, left of the main ones: the same rows, in
-        // each zone's time on the week's middle day.
-        if (extras.length) {
-            hours.style.paddingLeft = `${extras.length * ZONE_COLUMN_PX}px`;
-            const at = addDays(weekStartDate, 3);
-            const main = window.CalendarSync.viewZone();
-            extras.forEach((zone, i) => {
-                const diff = zoneOffsetMinutes(zone, at) - zoneOffsetMinutes(main, at);
-                const column = document.createElement('div');
-                column.className = 'plan-week-zone-hours';
-                column.style.left = `${i * ZONE_COLUMN_PX}px`;
-                column.style.width = `${ZONE_COLUMN_PX}px`;
-                for (let hour = WEEK_VIEW_START_HOUR; hour <= WEEK_VIEW_END_HOUR; hour++) {
-                    const label = document.createElement('div');
-                    label.className = 'plan-week-zone-hour-label';
-                    label.style.height = `${WEEK_VIEW_HOUR_HEIGHT}px`;
-                    label.textContent = formatMinutesAsTime((((hour * 60 + diff) % 1440) + 1440) % 1440);
-                    column.appendChild(label);
-                }
-                hours.appendChild(column);
-            });
-        }
         gutter.appendChild(hours);
         return gutter;
     }
 
-    /*
-      More time zones beside the hours, as Notion Calendar has them. The
-      "+" over the hours adds one; each is a column of its own hours at the
-      left of the main ones. The names over the columns can be dragged into
-      another order: the zone at the right, beside the days, is the view
-      zone, in which the events stand (setViewZone). A press on an extra
-      zone's name gives "Show times in this zone" and "Remove".
-    */
-    const EXTRA_ZONES_KEY = 'redd-plan-extra-zones';
-    const MAX_EXTRA_ZONES = 3;
-
-    function readExtraZones() {
-        const sync = window.CalendarSync;
-        try {
-            const list = JSON.parse(localStorage.getItem(EXTRA_ZONES_KEY) || '[]');
-            if (!Array.isArray(list)) return [];
-            return [...new Set(list.filter(z => typeof z === 'string' && (!sync || sync.isTimeZone(z))))]
-                .slice(0, MAX_EXTRA_ZONES);
-        } catch {
-            return [];
-        }
-    }
-
-    function writeExtraZones(list) {
-        try {
-            localStorage.setItem(EXTRA_ZONES_KEY, JSON.stringify(list.slice(0, MAX_EXTRA_ZONES)));
-        } catch {
-            /* private mode */
-        }
-    }
-
-    /** The extra zones the week shows: none on a phone, and never the view zone itself. */
-    function shownExtraZones() {
-        const sync = window.CalendarSync;
-        if (phoneWeek() || !sync || typeof sync.viewZone !== 'function') return [];
-        const main = sync.viewZone();
-        return readExtraZones().filter(z => z !== main);
-    }
-
-    /** The zone's offset from UTC at `at`, in minutes. */
-    function zoneOffsetMinutes(zone, at) {
-        try {
-            const part = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
-                .formatToParts(at)
-                .find(p => p.type === 'timeZoneName');
-            const m = part && /([+-])(\d{1,2})(?::?(\d{2}))?/.exec(part.value);
-            if (!m) return 0;
-            return (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] || 0));
-        } catch {
-            return 0;
-        }
-    }
-
-    /**
-     * The zones in a new order, left to right: the last is the view zone,
-     * the others the extra columns.
-     */
-    function setZoneOrder(order) {
-        const main = order[order.length - 1];
-        writeExtraZones(order.slice(0, -1));
-        const sync = window.CalendarSync;
-        if (main !== sync.viewZone()) setViewZone(main === sync.deviceZone() ? null : main);
-        else {
-            renderCalendar();
-            renderFreeformElements();
-        }
-    }
-
-    function zoneButtonBase(className, words, title) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = className;
-        button.dataset.menuAlign = 'left';
-        button.title = title;
+    // The name of a row of the week, in the column at the left.
+    function weekRowLabel(en, da) {
         const label = document.createElement('span');
-        label.className = 'plan-toolbar-pill-label';
-        label.textContent = words;
-        button.appendChild(label);
-        ['mousedown', 'dblclick'].forEach(type =>
-            button.addEventListener(type, e => e.stopPropagation()));
-        return button;
-    }
-
-    function createAddZoneButton() {
-        const full = readExtraZones().length >= MAX_EXTRA_ZONES;
-        const button = zoneButtonBase('plan-zone-add-btn', '+',
-            full
-                ? tx(`At most ${MAX_EXTRA_ZONES} more time zones`, `Højst ${MAX_EXTRA_ZONES} ekstra tidszoner`)
-                : tx('Add a time zone', 'Tilføj en tidszone'));
-        button.setAttribute('aria-label', button.title);
-        button.disabled = full;
-        button.addEventListener('pointerdown', e => e.stopPropagation());
-        button.addEventListener('click', e => {
-            e.stopPropagation();
-            if (toolbarMenu && toolbarMenu.key === 'zone-add') {
-                closeToolbarMenu(false);
-                return;
-            }
-            viewZoneQuery = '';
-            const main = window.CalendarSync.viewZone();
-            openToolbarMenu('zone-add', button, menu => {
-                menu.classList.add('plan-toolbar-menu--zone');
-                fillZoneMenu(menu, {
-                    current: null,
-                    skip: [main, ...readExtraZones()],
-                    onPick: zone => {
-                        // Next to the main zone, as the newest.
-                        writeExtraZones([...readExtraZones().filter(z => z !== zone), zone]);
-                        renderCalendar();
-                        renderFreeformElements();
-                    },
-                });
-            }, e.detail === 0 ? 0 : -1);
-        });
-        return button;
-    }
-
-    function createExtraZoneButton(zone) {
-        const offset = zoneOffsetLabel(zone);
-        const button = zoneButtonBase('plan-view-zone-btn plan-extra-zone-btn', zoneCityName(zone),
-            tx(`${zone} (${offset}). Drag to the right to see times in this zone`,
-                `${zone} (${offset}). Træk til højre for at se tider i denne zone`));
-        button.dataset.zone = zone;
-        button.style.width = `${ZONE_COLUMN_PX}px`;
-        button.addEventListener('click', e => {
-            e.stopPropagation();
-            if (button.dataset.dragged === '1') return;
-            const key = `zone-extra:${zone}`;
-            if (toolbarMenu && toolbarMenu.key === key) {
-                closeToolbarMenu(false);
-                return;
-            }
-            openToolbarMenu(key, button, menu => {
-                const item = (words, onClick) => {
-                    const row = document.createElement('button');
-                    row.type = 'button';
-                    row.className = 'plan-list-menu-item';
-                    row.append(listMenuName(words));
-                    row.addEventListener('click', ev => {
-                        ev.stopPropagation();
-                        closeToolbarMenu(true);
-                        onClick();
-                    });
-                    return row;
-                };
-                const main = window.CalendarSync.viewZone();
-                menu.append(
-                    item(tx('Show times in this zone', 'Vis tider i denne zone'), () => {
-                        const extras = readExtraZones().filter(z => z !== zone && z !== main);
-                        setZoneOrder([...extras, main, zone]);
-                    }),
-                    item(tx('Remove', 'Fjern'), () => {
-                        writeExtraZones(readExtraZones().filter(z => z !== zone));
-                        renderCalendar();
-                        renderFreeformElements();
-                    }),
-                );
-            }, e.detail === 0 ? 0 : -1);
-        });
-        return button;
-    }
-
-    /**
-     * Drag to change the order of a list, as the time zones are dragged:
-     * the others move aside while the pointer moves, and when it lets go,
-     * onOrder gets the keys (each item's data-sort-key) in their new
-     * order. A press that does not move is still a click. With handle,
-     * only a press on that part of an item drags it (an account by its
-     * heading, not by the calendars in it).
-     */
-    function makeSortable(items, onOrder, handle) {
-        if (items.length < 2) return;
-        items.forEach(item => {
-            item.classList.add('plan-sortable-item');
-            item.addEventListener('pointerdown', down => {
-                if (down.button !== 0) return;
-                if (handle && !down.target.closest(handle)) return;
-                // Not from what is typed in or picked from under the row.
-                if (down.target.closest('input, textarea, select, [contenteditable="true"], .plan-toolbar-menu-colours, .plan-calendar-item-settings')) return;
-                const startY = down.clientY;
-                // The pointer moves in the screen's pixels, a style in the
-                // page's (the shell's zoom, see rectOf).
-                const zoom = item.offsetHeight ? item.getBoundingClientRect().height / item.offsetHeight : 1;
-                const from = items.indexOf(item);
-                const others = items.filter(el => el !== item);
-                const rects = new Map(items.map(el => [el, el.getBoundingClientRect()]));
-                const own = rects.get(item);
-                const gap = Math.max(0, rects.get(items[1]).top - rects.get(items[0]).bottom);
-                const room = (own.height + gap) / zoom;
-                let moving = false;
-                let to = from;
-                const placeOthers = () => {
-                    others.forEach((el, j) => {
-                        let shift = 0;
-                        if (j < from && j >= to) shift = room;
-                        else if (j >= from && j < to) shift = -room;
-                        const value = shift ? `0 ${shift}px` : '';
-                        if (el.style.translate !== value) el.style.translate = value;
-                    });
-                };
-                const finish = () => {
-                    item.classList.remove('is-sort-dragging', 'is-sort-settling');
-                    items.forEach(el => { el.style.translate = ''; });
-                };
-                const onMove = move => {
-                    const dy = move.clientY - startY;
-                    if (!moving && Math.abs(dy) < 4) return;
-                    if (!moving) {
-                        moving = true;
-                        item.classList.add('is-sort-dragging');
-                    }
-                    move.preventDefault();
-                    item.style.translate = `0 ${dy / zoom}px`;
-                    // It goes past each other row whose middle its edge
-                    // passed: its top going up, its bottom going down (rows
-                    // and accounts are not all the same height).
-                    const top = own.top + dy;
-                    const bottom = own.bottom + dy;
-                    to = others.filter((el, j) => {
-                        const r = rects.get(el);
-                        const middle = r.top + r.height / 2;
-                        return j < from ? top > middle : bottom > middle;
-                    }).length;
-                    placeOthers();
-                };
-                const onUp = up => {
-                    window.removeEventListener('pointermove', onMove);
-                    window.removeEventListener('pointerup', onUp);
-                    window.removeEventListener('pointercancel', onUp);
-                    if (!moving) return;
-                    // The click that ends a drag is not a press on the row.
-                    const eat = e => { e.stopPropagation(); e.preventDefault(); };
-                    window.addEventListener('click', eat, true);
-                    setTimeout(() => window.removeEventListener('click', eat, true), 0);
-                    if (up.type === 'pointercancel' || to === from) {
-                        to = from;
-                        placeOthers();
-                        item.classList.add('is-sort-settling');
-                        item.style.translate = '';
-                        setTimeout(finish, 170);
-                        return;
-                    }
-                    // Into its new place first, then the new order.
-                    const passed = to > from ? others.slice(from, to) : others.slice(to, from);
-                    const height = passed.reduce((sum, el) => sum + (rects.get(el).height + gap) / zoom, 0);
-                    item.classList.add('is-sort-settling');
-                    item.style.translate = `0 ${to > from ? height : -height}px`;
-                    const order = others.map(el => el.dataset.sortKey);
-                    order.splice(to, 0, item.dataset.sortKey);
-                    setTimeout(() => {
-                        finish();
-                        onOrder(order);
-                    }, 170);
-                };
-                window.addEventListener('pointermove', onMove);
-                window.addEventListener('pointerup', onUp);
-                window.addEventListener('pointercancel', onUp);
-            });
-        });
-    }
-
-    /**
-     * The zones' names over the hours can be dragged sideways into a new
-     * order (setZoneOrder). While a name is dragged, the others slide aside
-     * to the places they will have, so a name that is passed changes place
-     * with it there and then. Let go, the name goes into its place and the
-     * order is kept. A press that does not move is a click.
-     */
-    function makeZonesDraggable(head) {
-        const slots = () => Array.from(head.querySelectorAll('.plan-view-zone-btn'));
-        const zoneOf = el => el.dataset.zone || window.CalendarSync.viewZone();
-        if (slots().length < 2) return;
-        slots().forEach(button => {
-            button.dataset.zone = zoneOf(button);
-            button.addEventListener('pointerdown', down => {
-                down.stopPropagation();
-                if (down.button !== 0) return;
-                const startX = down.clientX;
-                // The pointer moves in the screen's pixels, a style in the
-                // page's (the shell's zoom, see rectOf).
-                const zoom = button.offsetWidth ? button.getBoundingClientRect().width / button.offsetWidth : 1;
-                const all = slots();
-                const from = all.indexOf(button);
-                const others = all.filter(el => el !== button);
-                // Where each name is before the drag, in the screen's pixels.
-                const rects = new Map(all.map(el => [el, el.getBoundingClientRect()]));
-                const startMiddle = rects.get(button).left + rects.get(button).width / 2;
-                // The room the dragged name takes: its width and the gap.
-                const gap = all.length > 1 ? Math.max(0, rects.get(all[1]).left - rects.get(all[0]).right) : 0;
-                const room = (rects.get(button).width + gap) / zoom;
-                let moving = false;
-                let to = from;
-                button.dataset.dragged = '';
-                const placeOthers = () => {
-                    others.forEach((el, j) => {
-                        // j: its place among the others; before the drag
-                        // it was before the dragged name if j < from.
-                        let shift = 0;
-                        if (j < from && j >= to) shift = room;
-                        else if (j >= from && j < to) shift = -room;
-                        const value = shift ? `${shift}px 0` : '';
-                        if (el.style.translate !== value) el.style.translate = value;
-                    });
-                };
-                const finish = () => {
-                    button.classList.remove('is-dragging', 'is-settling');
-                    all.forEach(el => { el.style.translate = ''; });
-                    head.classList.remove('is-zone-dragging');
-                };
-                const onMove = move => {
-                    const dx = move.clientX - startX;
-                    if (!moving && Math.abs(dx) < 4) return;
-                    if (!moving) {
-                        moving = true;
-                        button.classList.add('is-dragging');
-                        head.classList.add('is-zone-dragging');
-                        try { button.setPointerCapture(down.pointerId); } catch { /* gone */ }
-                    }
-                    button.style.translate = `${dx / zoom}px 0`;
-                    // It goes after each other name whose middle it passed.
-                    const middle = startMiddle + dx;
-                    to = others.filter(el => {
-                        const r = rects.get(el);
-                        return middle > r.left + r.width / 2;
-                    }).length;
-                    placeOthers();
-                };
-                const onUp = up => {
-                    button.removeEventListener('pointermove', onMove);
-                    button.removeEventListener('pointerup', onUp);
-                    button.removeEventListener('pointercancel', onUp);
-                    if (!moving) return;
-                    button.dataset.dragged = '1';
-                    setTimeout(() => { button.dataset.dragged = ''; }, 0);
-                    if (up.type === 'pointercancel' || to === from) {
-                        to = from;
-                        placeOthers();
-                        button.classList.add('is-settling');
-                        button.style.translate = '';
-                        setTimeout(finish, 180);
-                        return;
-                    }
-                    // Into its new place first, then the new order.
-                    const passed = to > from ? others.slice(from, to) : others.slice(to, from);
-                    const width = passed.reduce((sum, el) => sum + (rects.get(el).width + gap) / zoom, 0);
-                    button.classList.add('is-settling');
-                    button.style.translate = `${to > from ? width : -width}px 0`;
-                    const order = others.map(zoneOf);
-                    order.splice(to, 0, button.dataset.zone);
-                    setTimeout(() => {
-                        finish();
-                        setZoneOrder(order);
-                    }, 180);
-                };
-                button.addEventListener('pointermove', onMove);
-                button.addEventListener('pointerup', onUp);
-                button.addEventListener('pointercancel', onUp);
-            });
-        });
-    }
-
-    /*
-      The rows above the hours (the Roadmap, and Due) can be folded to a
-      thin band, to give the hours the room. A press on the row's name does
-      it, and again opens it. Kept on this device: one reader wants the
-      room on a laptop and not on a big screen.
-    */
-    const weekFolded = { roadmap: false, due: false };
-
-    function loadWeekFolded() {
-        let stored = null;
-        try {
-            stored = JSON.parse(localStorage.getItem(WEEK_FOLDED_KEY) || 'null');
-        } catch {
-            stored = null;
-        }
-        weekFolded.roadmap = Boolean(stored && stored.roadmap === true);
-        weekFolded.due = Boolean(stored && stored.due === true);
-        const height = Number(localStorage.getItem(WEEK_DUE_HEIGHT_KEY));
-        weekDueHeight = Number.isFinite(height) && height > 0 ? Math.round(height) : 0;
-    }
-
-    function toggleWeekRow(row) {
-        weekFolded[row] = !weekFolded[row];
-        try {
-            localStorage.setItem(WEEK_FOLDED_KEY, JSON.stringify(weekFolded));
-        } catch {
-            /* private mode */
-        }
-        renderCalendar();
-        renderFreeformElements();
-    }
-
-    // The name of a row of the week, in the column at the left. With `row`,
-    // it folds that row away and opens it again.
-    // The Roadmap tab's icon (Lucide "map", as in lib/appTabs.ts).
-    const WEEK_ROADMAP_ICON = '<svg class="plan-week-row-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/></svg>';
-
-    /** The name of a row of the week. With `icon` (an SVG), the row shows
-     *  the icon and not the word; the word stays as the button's name. */
-    function weekRowLabel(en, da, row, icon) {
-        const name = currentLanguage === 'da' ? da : en;
-        if (!row) {
-            const label = document.createElement('span');
-            label.className = 'plan-week-row-label';
-            label.textContent = name;
-            return label;
-        }
-        const folded = weekFolded[row];
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'plan-week-row-label plan-week-row-toggle' + (folded ? ' is-folded' : '');
-        button.setAttribute('aria-expanded', folded ? 'false' : 'true');
-        button.title = folded
-            ? (currentLanguage === 'da' ? `Vis ${name}` : `Show ${name}`)
-            : (currentLanguage === 'da' ? `Skjul ${name}` : `Hide ${name}`);
-        const chevron = document.createElement('span');
-        chevron.className = 'plan-week-row-chevron';
-        chevron.setAttribute('aria-hidden', 'true');
-        // After the name: the names stand at the right of the gutter, so
-        // the chevrons of the rows line up under each other.
-        if (icon) {
-            button.insertAdjacentHTML('beforeend', icon);
-            button.setAttribute('aria-label', button.title);
-        } else {
-            button.appendChild(document.createTextNode(name));
-        }
-        button.appendChild(chevron);
-        button.addEventListener('mousedown', (event) => event.stopPropagation());
-        button.addEventListener('click', (event) => {
-            event.stopPropagation();
-            toggleWeekRow(row);
-        });
-        return button;
+        label.className = 'plan-week-row-label';
+        label.textContent = currentLanguage === 'da' ? da : en;
+        return label;
     }
 
     // The way to a new task for a day, under the day's tasks, while the
@@ -6617,17 +4527,13 @@ const PlanModule = (function () {
         add.addEventListener('mousedown', (event) => event.stopPropagation());
         add.addEventListener('click', (event) => {
             event.stopPropagation();
-            const openNew = createEvent || createTask;
-            if (!openNew) return;
+            if (!createTask) return;
             const colRect = rectOf(col);
             const at = rectOf(add);
-            openNew({
+            createTask({
                 dateKey,
                 startMinutes: null,
-                initialKind: 'todo',
-                // Under the button, as a menu of it. Beside the day, it
-                // opened left of a day near the right edge, and higher up.
-                anchor: { left: toScreen(colRect.left), right: toScreen(colRect.right), top: toScreen(at.top), bottom: toScreen(at.bottom), below: true },
+                anchor: { left: toScreen(colRect.left), right: toScreen(colRect.right), top: toScreen(at.top), bottom: toScreen(at.bottom) },
             });
         });
         return add;
@@ -6651,7 +4557,7 @@ const PlanModule = (function () {
         const header = document.createElement('div');
         header.className = 'plan-week-day-header';
         header.innerHTML = `
-            <span class="plan-week-day-name" title="${weekdayFullLabels[weekday]} ${date.getDate()}">${weekdayLabels[weekday]} <span class="plan-week-day-num">${date.getDate()}</span></span>
+            <span class="plan-week-day-name" title="${weekdayFullLabels[weekday]} ${date.getDate()}">${weekdayLabels[weekday]} ${date.getDate()}</span>
         `;
         col.appendChild(header);
 
@@ -6663,7 +4569,6 @@ const PlanModule = (function () {
         const card = document.createElement('div');
         card.className = 'plan-week-day-card';
         col.appendChild(card);
-        card.appendChild(weekEventsSpace());
 
         const dayGoals = document.createElement('div');
         dayGoals.className = 'plan-week-day-goals';
@@ -6696,19 +4601,12 @@ const PlanModule = (function () {
         const coursesEl = createCoursesEl(dateKey, 'plan-week-allday-item');
         if (coursesEl) alldayRow.appendChild(coursesEl);
         const dayTasks = calendarTasks.filter((task) => task.dateKey === dateKey);
-        // What the Lists pill hides, not the search: a search says what it
-        // keeps. Not what Me | Everyone leaves out either: the switch in the
-        // bar says that, and a note on each day of the tasks of others was
-        // noise.
+        // What the pills hide, not the search: a search says what it keeps.
         const hiddenToday = dayTasks.filter(
-            (task) => matchesSearch(task.name, task.listName) && !taskShownForLists(task)
+            (task) => matchesSearch(task.name, task.listName) && !taskShown(task)
         ).length;
-        const dueTasks = dayTasks.filter((task) => !taskTimeOf(task.id) && taskShown(task));
-        const folded = (task) => task.completed && !justDoneTasks.has(task.id);
-        const doneCount = dueTasks.filter(folded).length;
-        const showDone = weekDoneOpen();
-        // The open tasks, then the done ones when they are shown.
-        [...dueTasks.filter((task) => !folded(task)), ...(showDone ? dueTasks.filter(folded) : [])]
+        dayTasks
+            .filter((task) => !taskTimeOf(task.id) && taskShown(task))
             .forEach((task) => {
                 const item = createTaskItemEl(task, 'plan-week-allday-item');
                 // The list of the day, on hover, has the whole name; a
@@ -6722,7 +4620,6 @@ const PlanModule = (function () {
                 });
                 alldayRow.appendChild(item);
             });
-        if (doneCount) alldayRow.appendChild(createWeekDoneToggle(doneCount));
         if (hiddenToday) alldayRow.appendChild(createHiddenTasksNote(hiddenToday));
         if (createTask) alldayRow.appendChild(createWeekAddTaskButton(dateKey, col));
         body.appendChild(alldayRow);
@@ -6876,75 +4773,8 @@ const PlanModule = (function () {
      * An event in its calendar's colour, the colour of the calendar's dot in
      * the Calendars menu: plan.css mixes it into the fill and the edge.
      */
-    /*
-     * The colour an event is filled from. The fill is a part of the
-     * calendar's colour over the page (plan.css, --cal), so a pale colour
-     * gave a grey: the eight pale ones could not be told apart. A pale or
-     * a weak colour is made deeper first, in its own hue: no lighter than
-     * 58% and no weaker than 55%. A colour that is deep already (the blue)
-     * and a grey stay as they are.
-     */
-    const eventTints = new Map();
-    function eventTint(hex) {
-        const key = String(hex).toLowerCase();
-        if (eventTints.has(key)) return eventTints.get(key);
-        let tint = hex;
-        const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/.exec(key);
-        if (m) {
-            const [r, g, b] = m.slice(1).map((part) => parseInt(part, 16) / 255);
-            const max = Math.max(r, g, b);
-            const min = Math.min(r, g, b);
-            const l = (max + min) / 2;
-            const d = max - min;
-            const sat = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-            if (sat >= 0.08 && (l > 0.58 || sat < 0.55)) {
-                let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
-                h = Math.round(((h * 60) + 360) % 360);
-                tint = `hsl(${h} ${Math.round(Math.max(sat, 0.55) * 100)}% ${Math.round(Math.min(l, 0.58) * 100)}%)`;
-            }
-        }
-        eventTints.set(key, tint);
-        return tint;
-    }
-
-    /*
-     * The colour of the words on a picked event, which is filled with the
-     * tint itself (plan.css): white, or a dark one on a tint too light for
-     * white (the yellows and the light greens).
-     */
-    const eventTintInks = new Map();
-    function eventTintInk(tint) {
-        if (eventTintInks.has(tint)) return eventTintInks.get(tint);
-        let rgb = null;
-        const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(tint);
-        const hsl = /^hsl\((\d+) (\d+)% (\d+)%\)$/.exec(tint);
-        if (hex) rgb = hex.slice(1).map((part) => parseInt(part, 16) / 255);
-        else if (hsl) {
-            const h = Number(hsl[1]);
-            const sat = Number(hsl[2]) / 100;
-            const l = Number(hsl[3]) / 100;
-            const a = sat * Math.min(l, 1 - l);
-            const f = (n) => {
-                const k = (n + h / 30) % 12;
-                return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
-            };
-            rgb = [f(0), f(8), f(4)];
-        }
-        let ink = '#fff';
-        if (rgb) {
-            const [r, g, b] = rgb.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-            const whiteContrast = 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05);
-            if (whiteContrast < 3) ink = '#10202a';
-        }
-        eventTintInks.set(tint, ink);
-        return ink;
-    }
-
     function tintWithCalendar(el, note) {
-        if (!note.fontColor) return;
-        const tint = eventTint(note.fontColor);
-        el.style.setProperty('--cal', tint);
-        el.style.setProperty('--cal-ink', eventTintInk(tint));
+        if (note.fontColor) el.style.setProperty('--cal', note.fontColor);
     }
 
     /** An event's padding and border, and one line of its name: plan.css. */
@@ -6952,57 +4782,15 @@ const PlanModule = (function () {
     const WEEK_EVENT_CHROME_SHORT = 4;
     const WEEK_EVENT_LINE = 15;
 
-    /** An event's place in a few words: a video link as its site ("zoom.us"). */
-    function weekEventPlace(location) {
-        const text = typeof location === 'string' ? location.trim() : '';
-        if (!text) return '';
-        if (/^https?:\/\//i.test(text)) {
-            try {
-                return new URL(text).hostname.replace(/^www\./, '');
-            } catch {
-                return text;
-            }
-        }
-        return text.split('\n')[0];
-    }
-
-    /*
-     * The parts of an event with times, one a day: an event over midnight
-     * goes to the foot of its day, and on from the top of the next. Each
-     * part has the day, and the minutes it goes from and to there.
-     */
-    function weekEventParts({ dateKey, endDateKey, startMinutes, endMinutes }) {
-        const start = startMinutes ?? 9 * 60;
-        const end = endMinutes ?? start + 60;
-        const lastKey = endDateKey && endDateKey > dateKey ? endDateKey : dateKey;
-        if (lastKey === dateKey) {
-            return [{ dateKey, from: start, to: end > start ? end : start + 60, first: true, last: true, minutes: Math.max(end - start, 0) }];
-        }
-        const parts = [];
-        let days = 0;
-        for (let key = dateKey; key <= lastKey; key = formatDateKey(addDays(parseDateKey(key), 1))) {
-            const from = key === dateKey ? start : 0;
-            const to = key === lastKey ? end : 24 * 60;
-            // One that ends at midnight has no part on the next day.
-            if (to > from) parts.push({ dateKey: key, from, to, first: key === dateKey, last: false });
-            days += 1;
-        }
-        parts[parts.length - 1].last = true;
-        const minutes = (days - 1) * 24 * 60 + end - start;
-        return parts.map((part) => ({ ...part, minutes }));
-    }
-
-    function createWeekTimedEvent(note, part) {
+    function createWeekTimedEvent(note) {
         const el = document.createElement('div');
-        el.dataset.eventUid = note.calendarEventUid || '';
         el.className =
             'plan-week-event' +
-            (note.source === 'calendar' ? ' calendar-event' : ' user-event') +
-            (part.first ? '' : ' continues-before') +
-            (part.last ? '' : ' continues-after');
+            (note.source === 'calendar' ? ' calendar-event' : ' user-event');
 
-        const startMin = part.from;
-        const endMin = part.to;
+        const startMin = note.startMinutes ?? 9 * 60;
+        let endMin = note.endMinutes ?? startMin + 60;
+        if (endMin <= startMin) endMin = startMin + 60;
 
         const rangeStart = WEEK_VIEW_START_HOUR * 60;
         const rangeEnd = (WEEK_VIEW_END_HOUR + 1) * 60;
@@ -7023,19 +4811,10 @@ const PlanModule = (function () {
 
         const timeEl = document.createElement('span');
         timeEl.className = 'plan-week-event-time';
-        // The hours of the whole event, on each of its days.
-        const alone = part.first && part.last;
-        timeEl.textContent = alone
-            ? `${formatMinutesAsTime(startMin)} – ${formatMinutesAsTime(endMin % (24 * 60))}`
-            : `${formatMinutesAsTime(note.startMinutes ?? 9 * 60)} – ${formatMinutesAsTime(note.endMinutes ?? 0)}`;
-        // One of a repeating series: a small mark after the time.
-        if (note.recurringEventId) {
-            const mark = document.createElement('span');
-            mark.className = 'plan-week-event-repeat';
-            mark.title = tx('Repeating event', 'Gentaget begivenhed');
-            mark.innerHTML = '<svg viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>';
-            timeEl.appendChild(mark);
-        }
+        timeEl.textContent =
+            endMin > startMin
+                ? `${formatMinutesAsTime(startMin)} – ${formatMinutesAsTime(endMin)}`
+                : formatMinutesAsTime(startMin);
 
         const titleEl = document.createElement('span');
         titleEl.className = 'plan-week-event-title';
@@ -7052,340 +4831,27 @@ const PlanModule = (function () {
         const short = height < WEEK_EVENT_CHROME + WEEK_EVENT_LINE;
         if (short) el.classList.add('plan-week-event--short');
         const room = height - (short ? WEEK_EVENT_CHROME_SHORT : WEEK_EVENT_CHROME);
-        const titleLines = Math.max(1, Math.floor(room / WEEK_EVENT_LINE));
-        titleEl.style.webkitLineClamp = String(titleLines);
-        // One line: cut where the line ends, in a word if need be. The
-        // clamp cuts at the last whole word, and "Robin : University of…"
-        // in a narrow event showed as "Robin :…" with half the line empty.
-        if (titleLines === 1) titleEl.classList.add('plan-week-event-title--one-line');
+        titleEl.style.webkitLineClamp = String(Math.max(1, Math.floor(room / WEEK_EVENT_LINE)));
 
         el.appendChild(titleEl);
         el.appendChild(timeEl);
-        // Where, after the time, as Apple's calendar has it. Shown only
-        // when a line is left for it, as the time is (plan.css).
-        const place = weekEventPlace(note.location);
-        if (place) {
-            const placeEl = document.createElement('span');
-            placeEl.className = 'plan-week-event-place';
-            placeEl.textContent = place;
-            placeEl.title = String(note.location);
-            el.appendChild(placeEl);
-        }
 
         if (note.source === 'calendar') {
             tintWithCalendar(el, note);
             openableEvent(el, note);
-            movableEvent(el, note, part);
         }
 
         return el;
-    }
-
-    /*
-     * Whether a drop on a day's Due row makes a to-do of this event. Only
-     * an event whose delete takes nothing from other people: the reader's
-     * own, with no guests, and not one of a series. The host checks again.
-     */
-    function canNoteBeTask(note) {
-        return Boolean(eventToTask)
-            && !note.recurringEventId
-            && canModifyCalendarNote({ ...note, guestsCanModify: false })
-            && !(Array.isArray(note.attendees) ? note.attendees : []).some((a) => a && !a.self);
-    }
-
-    /** The Due row of a day in the week, under the pointer. */
-    function findWeekDueRowTarget(clientX, clientY) {
-        const dateKey = weekDayKeyAtX(clientX);
-        const column = dateKey && container.querySelector(`.plan-week-day-column[data-date-key="${dateKey}"]`);
-        const row = column && column.querySelector('.plan-week-allday-row');
-        if (!row) return null;
-        const rect = rectOf(row);
-        return clientY >= rect.top && clientY < rect.bottom ? { dateKey, row } : null;
-    }
-
-    /*
-     * An event held over a day's Due row: the row is framed and the to-do
-     * the event will be shows in it, first of the day's tasks, as a new
-     * task shows while it is typed (renderTaskDraft).
-     */
-    let eventTaskDropKey = null;
-    function showEventTaskDrop(due, name) {
-        const key = due ? due.dateKey : null;
-        if (key === eventTaskDropKey) return;
-        eventTaskDropKey = key;
-        container.querySelectorAll('.plan-week-allday-row.is-event-drop')
-            .forEach((row) => row.classList.remove('is-event-drop'));
-        activeTaskDraft = key ? { dateKey: key, name } : null;
-        renderTaskDraft();
-        if (due) due.row.classList.add('is-event-drop');
-    }
-
-    /** Whether this Google event can be edited by the calendar's owner. */
-    function canModifyCalendarNote(note) {
-        if (note.guestsCanModify) return true;
-        const attendees = Array.isArray(note.attendees) ? note.attendees : [];
-        if (note.organizer) {
-            if (note.organizer.self === true) return true;
-            if (note.organizer.self === false) return false;
-            const selfAttendee = attendees.find((a) => a && a.self);
-            if (selfAttendee && selfAttendee.organizer) return true;
-            if (note.organizer.email) return false;
-        }
-        const organizerAttendee = attendees.find((a) => a && a.organizer);
-        if (organizerAttendee) return Boolean(organizerAttendee.self);
-        return true;
-    }
-
-    /*
-     * A Google event in the Week view can be dragged to another time or day,
-     * as in Apple's calendar. The pale block shows where it will land; on
-     * the drop the host writes it (and first asks, when people are invited).
-     * The event keeps its length. A drag never opens or selects it.
-     */
-    /*
-     * The two ends of an event in the hours: dragged up or down, the event
-     * starts or ends at another time, as a block of a task does. The event
-     * is drawn at its new hours while it is held, and the host writes them
-     * when it is let go.
-     */
-    function eventEndHandles(el, note, part) {
-        if (!Number.isFinite(note.startMinutes) || !Number.isFinite(note.endMinutes)) return;
-        // One that ends at midnight ends at the foot of its day, not at 0.
-        const endedAt = part.to;
-        ['top', 'bottom'].forEach((edge) => {
-            const handle = document.createElement('div');
-            handle.className = `plan-week-block-handle plan-week-block-handle--${edge} plan-week-event-handle`;
-            el.appendChild(handle);
-            handle.addEventListener('mousedown', (event) => event.stopPropagation());
-            handle.addEventListener('pointerdown', (event) => {
-                if (event.button !== 0) return;
-                event.preventDefault();
-                event.stopPropagation();
-                const range = weekGridRange();
-                const from = { y: pointerY(event), top: el.style.top, height: el.style.height };
-                let startMinutes = note.startMinutes;
-                let endMinutes = endedAt;
-                let moved = false;
-                isWeekGoalDragInProgress = true;
-                closeEventCard();
-                el.classList.add('is-resizing');
-                // The hours are the first words of the time; a mark of a
-                // repeating event can come after them, and stays.
-                const timeEl = el.querySelector('.plan-week-event-time');
-                const hours = timeEl && timeEl.firstChild && timeEl.firstChild.nodeType === 3 ? timeEl.firstChild : null;
-                const words = hours ? hours.nodeValue : '';
-
-                // By how far the pointer went, not by where it is: a short
-                // event is drawn taller than its hours.
-                const onMove = (e) => {
-                    e.preventDefault();
-                    const by = snapWeekMinutes(((pointerY(e) - from.y) / WEEK_VIEW_HOUR_HEIGHT) * 60);
-                    if (by !== 0) moved = true;
-                    if (edge === 'top') {
-                        startMinutes = Math.min(Math.max(note.startMinutes + by, range.start), endMinutes - WEEK_BLOCK_SHORTEST_MINUTES);
-                    } else {
-                        endMinutes = Math.max(Math.min(endedAt + by, range.end), startMinutes + WEEK_BLOCK_SHORTEST_MINUTES);
-                    }
-                    el.style.top = `${weekMinutesToTop(startMinutes)}px`;
-                    el.style.height = `${Math.max(weekMinutesToTop(endMinutes) - weekMinutesToTop(startMinutes), 12)}px`;
-                    if (hours) hours.nodeValue = `${formatMinutesAsTime(startMinutes)} – ${formatMinutesAsTime(endMinutes)}`;
-                };
-                const end = (write) => {
-                    isWeekGoalDragInProgress = false;
-                    document.removeEventListener('pointermove', onMove);
-                    document.removeEventListener('pointerup', onUp);
-                    document.removeEventListener('pointercancel', onCancel);
-                    el.classList.remove('is-resizing');
-                    const changed = startMinutes !== note.startMinutes || endMinutes !== endedAt;
-                    if (write && changed) return true;
-                    el.style.top = from.top;
-                    el.style.height = from.height;
-                    if (hours) hours.nodeValue = words;
-                    return false;
-                };
-                const onCancel = () => end(false);
-                const onUp = (upEvent) => {
-                    if (moved) {
-                        // The click that ends a drag is not a click on the event.
-                        upEvent.preventDefault();
-                        const swallow = (clickEvent) => {
-                            clickEvent.stopPropagation();
-                            clickEvent.preventDefault();
-                        };
-                        window.addEventListener('click', swallow, { capture: true, once: true });
-                        setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-                    }
-                    if (!end(true)) return;
-                    Promise.resolve(moveEvent(buildOpenedEventPayload(note), {
-                        dateKey: note.dateKey,
-                        startMinutes,
-                        endMinutes,
-                    })).catch((err) => console.error('[Plan] Could not change the event\'s time:', err));
-                };
-                document.addEventListener('pointermove', onMove);
-                document.addEventListener('pointerup', onUp);
-                document.addEventListener('pointercancel', onCancel);
-            });
-        });
-    }
-
-    function movableEvent(el, note, part) {
-        if (!moveEvent) return;
-        const uid = String(note.calendarEventUid || '');
-        if (note.calendarKind !== 'google' || !uid || uid.startsWith('temp-')) return;
-        if (!canModifyCalendarNote(note)) return;
-        // An event of a day or more keeps its days: not moved by a drag. One
-        // over midnight is moved by its first part.
-        if (!part.first || part.minutes >= 24 * 60) return;
-        el.classList.add('plan-week-event--movable');
-        if (part.last) eventEndHandles(el, note, part);
-        el.addEventListener('pointerdown', (event) => {
-            if (event.button !== 0) return;
-            if (event.target.closest('a, button, .plan-week-block-handle')) return;
-            const startX = pointerX(event);
-            const startY = pointerY(event);
-            const grabOffsetMinutes = snapWeekMinutes(((startY - rectOf(el).top) / WEEK_VIEW_HOUR_HEIGHT) * 60);
-            const duration = Math.max(part.minutes || part.to - part.from, WEEK_BLOCK_SHORTEST_MINUTES);
-            let dragging = false;
-
-            const placeOf = (clientX, clientY) => {
-                const target = findWeekTimeDropTarget(clientX, clientY);
-                if (!target) return null;
-                const range = weekGridRange();
-                const start = Math.min(Math.max(target.minutes - grabOffsetMinutes, range.start), range.end - WEEK_BLOCK_SHORTEST_MINUTES);
-                return { target, dateKey: target.dateKey, startMinutes: start, endMinutes: start + duration };
-            };
-            // Over the top of a day, above its Due row (the day's name and
-            // the All-day band): the event becomes an all-day event there.
-            const allDayOf = (clientX, clientY) => {
-                const dateKey = weekDayKeyAtX(clientX);
-                const column = dateKey && container.querySelector(`.plan-week-day-column[data-date-key="${dateKey}"]`);
-                const due = column && column.querySelector('.plan-week-allday-row');
-                if (!column || !due) return null;
-                const top = rectOf(column).top;
-                return clientY >= top - 4 && clientY < rectOf(due).top ? { dateKey, column } : null;
-            };
-            // Over a day's Due row: dropped there, the event becomes a
-            // to-do of that day. Only an event whose delete takes nothing
-            // from other people: the reader's own, with no guests, and not
-            // one of a series. The host checks again.
-            const canBeTask = canNoteBeTask(note);
-            const dueOf = (clientX, clientY) => (canBeTask ? findWeekDueRowTarget(clientX, clientY) : null);
-            const markDue = (due) => showEventTaskDrop(due, noteDisplayText(note));
-            // The event shows in the All-day band of the day it is held
-            // over, as a bar, the way it will be when dropped.
-            let allDayColumn = null;
-            const markAllDay = (column) => {
-                if (column === allDayColumn) return;
-                allDayColumn = column;
-                weekAllDayDrop = column
-                    ? {
-                        dateKey: column.dataset.dateKey,
-                        title: noteDisplayText(note),
-                        color: note.fontColor ? eventTint(note.fontColor) : null,
-                    }
-                    : null;
-                drawWeekAllDay();
-            };
-            const cleanup = () => {
-                isWeekGoalDragInProgress = false;
-                document.removeEventListener('pointermove', onMove);
-                document.removeEventListener('pointerup', onUp);
-                document.removeEventListener('pointercancel', onCancel);
-                el.classList.remove('plan-week-block--source-hidden');
-                showWeekBlockGhost(null);
-                markAllDay(null);
-                markDue(null);
-            };
-            const onMove = (e) => {
-                if (!dragging) {
-                    if (Math.hypot(pointerX(e) - startX, pointerY(e) - startY) < GOAL_DRAG_THRESHOLD_PX) return;
-                    dragging = true;
-                    isWeekGoalDragInProgress = true;
-                    closeEventCard();
-                    el.classList.add('plan-week-block--source-hidden');
-                }
-                e.preventDefault();
-                const allDay = allDayOf(pointerX(e), pointerY(e));
-                markAllDay(allDay && allDay.column);
-                const due = allDay ? null : dueOf(pointerX(e), pointerY(e));
-                markDue(due);
-                const place = allDay || due ? null : placeOf(pointerX(e), pointerY(e));
-                showWeekBlockGhost(place && place.target, duration, grabOffsetMinutes, el);
-            };
-            const onCancel = () => cleanup();
-            const onUp = (upEvent) => {
-                const allDay = dragging ? allDayOf(pointerX(upEvent), pointerY(upEvent)) : null;
-                const due = dragging && !allDay ? dueOf(pointerX(upEvent), pointerY(upEvent)) : null;
-                const place = dragging && !allDay && !due ? placeOf(pointerX(upEvent), pointerY(upEvent)) : null;
-                const dragged = dragging;
-                cleanup();
-                if (!dragged) return;
-                upEvent.preventDefault();
-                // The click that ends a drag is not a click on the event.
-                const swallow = (clickEvent) => {
-                    clickEvent.stopPropagation();
-                    clickEvent.preventDefault();
-                };
-                window.addEventListener('click', swallow, { capture: true, once: true });
-                setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-                if (due) {
-                    Promise.resolve(eventToTask(buildOpenedEventPayload(note), due.dateKey))
-                        .catch((err) => console.error('[Plan] Could not make the to-do:', err));
-                    return;
-                }
-                if (allDay) {
-                    Promise.resolve(moveEvent(buildOpenedEventPayload(note), {
-                        dateKey: allDay.dateKey,
-                        startMinutes: 0,
-                        endMinutes: 0,
-                        isAllDay: true,
-                    })).catch((err) => console.error('[Plan] Could not move the event:', err));
-                    return;
-                }
-                if (!place) return;
-                const sameTime = place.dateKey === note.dateKey && place.startMinutes === note.startMinutes;
-                if (sameTime) return;
-                Promise.resolve(moveEvent(buildOpenedEventPayload(note), {
-                    dateKey: place.dateKey,
-                    startMinutes: place.startMinutes,
-                    endMinutes: place.endMinutes,
-                })).catch((err) => console.error('[Plan] Could not move the event:', err));
-            };
-            document.addEventListener('pointermove', onMove);
-            document.addEventListener('pointerup', onUp);
-            document.addEventListener('pointercancel', onCancel);
-        });
     }
 
     function renderWeekFreeformElements(isVisible) {
         // The strip's bars are placed by the days' sizes, which a resize changes.
         drawWeekRoadmap();
         weekNotesVisible = isVisible;
-        // The calendars' all-day events: bars across their days, in a row of
-        // their own at the top of the days (drawWeekAllDay), as Apple's
-        // Calendar has them. One a day in the Due row stood apart from its
-        // next day's, and a trip of a week was seven chips.
-        weekAllDayEntries = [];
         freeformNotes.filter(isVisible).forEach((note) => {
-            if (!note.dateKey) return;
-            if (note.source === 'calendar' && !isOwnNote(note) && (note.isAllDay || note.startMinutes == null)) {
-                weekAllDayEntries.push({ id: `n:${note.id}`, start: note.dateKey, end: note.dateKey, title: noteDisplayText(note), item: note });
-                return;
-            }
-            const allDay = note.isAllDay || note.startMinutes == null;
-            // An event of a calendar with times, on each of its days in view.
-            if (!allDay && !isOwnNote(note)) {
-                weekEventParts(note).forEach((part) => {
-                    if (!isDateInVisibleWeek(part.dateKey)) return;
-                    const grid = container.querySelector(`.plan-week-time-grid[data-date-key="${part.dateKey}"]`);
-                    if (grid) grid.appendChild(createWeekTimedEvent(note, part));
-                });
-                return;
-            }
-            if (!isDateInVisibleWeek(note.dateKey)) return;
+            if (!note.dateKey || !isDateInVisibleWeek(note.dateKey)) return;
 
-            if (allDay) {
+            if (note.isAllDay || note.startMinutes == null) {
                 const allday = container.querySelector(
                     `.plan-week-allday-row[data-date-key="${note.dateKey}"]`
                 );
@@ -7394,15 +4860,23 @@ const PlanModule = (function () {
                 if (isOwnNote(note)) {
                     // The reader's own note: a drag takes it to a time, a click changes its words.
                     el.classList.add('plan-week-own-note');
-                    el.title = tx('Drag to a time. Click to change.', 'Træk til et tidspunkt. Klik for at ændre.');
+                    el.title = 'Drag to a time. Click to change.';
                     dressWeekNoteText(el, note);
                     setupWeekBlockDrag(el, { kind: 'note', id: note.id }, {
                         onClick: (event) => selectWeekNote(note, el, event),
                     });
                 }
                 allday.appendChild(el);
+                return;
             }
+
             // The reader's own note with hours is a block (see renderWeekBlocks).
+            if (isOwnNote(note)) return;
+
+            const grid = container.querySelector(
+                `.plan-week-time-grid[data-date-key="${note.dateKey}"]`
+            );
+            if (grid) grid.appendChild(createWeekTimedEvent(note));
         });
 
         freeformLines.filter(isVisible).forEach((line) => {
@@ -7418,12 +4892,6 @@ const PlanModule = (function () {
 
             const label = line.label?.trim();
             if (!label) return;
-            if (line.source === 'calendar') {
-                const [start, end] = line.startDate <= line.endDate
-                    ? [line.startDate, line.endDate] : [line.endDate, line.startDate];
-                weekAllDayEntries.push({ id: `l:${line.id}`, start, end, title: label, item: line });
-                return;
-            }
 
             const drawn = weekRenderedRange();
             for (let i = drawn.first; i <= drawn.last; i++) {
@@ -7469,130 +4937,56 @@ const PlanModule = (function () {
             }
         });
 
-        drawWeekAllDay();
         renderWeekBlocks();
         markWeekCurrentTimeIndicator();
         // Notes and calendar events came into the all-day rows above.
         requestAnimationFrame(() => { if (isInitialized) syncWeekGoalGutterSpacer(); });
     }
 
-    /** The day and the time of day now, in the view zone (CalendarSync). */
-    function viewNow() {
-        const now = new Date();
-        const sync = window.CalendarSync;
-        if (sync && typeof sync.zonedParts === 'function') {
-            const p = sync.zonedParts(now);
-            return { key: `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`, minutes: p.minutes };
-        }
-        return { key: formatDateKey(now), minutes: now.getHours() * 60 + now.getMinutes() };
-    }
-
-    let weekNowTimer = 0;
-
-    /*
-     * The time of day in the week, as Apple's Calendar shows it: the time
-     * in a pill beside the hours, a faint line from there to today, and the
-     * strong line on today. An hour's label that the pill is
-     * on is not shown. Drawn again each minute.
-     */
     function markWeekCurrentTimeIndicator() {
-        clearTimeout(weekNowTimer);
-        if (!container) return;
-        container.querySelectorAll('.plan-week-now-marker, .plan-week-now-faint, .plan-week-now-pill')
-            .forEach((el) => el.remove());
-        container.querySelectorAll('.plan-week-hour-label.is-under-now')
-            .forEach((el) => el.classList.remove('is-under-now'));
-        if (calendarViewMode !== 'week') return;
-        weekNowTimer = setTimeout(() => {
-            if (isInitialized && container && calendarViewMode === 'week') markWeekCurrentTimeIndicator();
-        }, 60000 - (Date.now() % 60000) + 500);
+        container.querySelectorAll('.plan-week-now-marker').forEach((el) => el.remove());
 
-        const { key: todayKey, minutes } = viewNow();
+        const now = new Date();
+        const todayKey = formatDateKey(now);
         if (!isDateInVisibleWeek(todayKey)) return;
 
+        const minutes = now.getHours() * 60 + now.getMinutes();
         const rangeStart = WEEK_VIEW_START_HOUR * 60;
         const rangeEnd = (WEEK_VIEW_END_HOUR + 1) * 60;
         if (minutes < rangeStart || minutes > rangeEnd) return;
-        const top = `${((minutes - rangeStart) / 60) * WEEK_VIEW_HOUR_HEIGHT}px`;
 
-        container.querySelectorAll('.plan-week-time-grid').forEach((grid) => {
-            const marker = document.createElement('div');
-            const isToday = grid.dataset.dateKey === todayKey;
-            // Not on the days after today: the faint line leads from the
-            // pill beside the hours to today, and stops there.
-            if (!isToday && String(grid.dataset.dateKey) > todayKey) return;
-            marker.className = isToday ? 'plan-week-now-marker' : 'plan-week-now-faint';
-            marker.style.top = top;
-            grid.appendChild(marker);
-        });
+        const grid = container.querySelector(
+            `.plan-week-time-grid[data-date-key="${todayKey}"]`
+        );
+        if (!grid) return;
 
-        const hours = container.querySelector('.plan-week-time-hours');
-        if (!hours) return;
-        const pill = document.createElement('div');
-        pill.className = 'plan-week-now-pill';
-        pill.style.top = top;
-        // Always with its minutes: "20:00", not the "20" of an hour's label.
-        pill.textContent = new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60)
-            .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', ...clockOptions() })
-            .replace(/\s?[AP]M$/i, '');
-        hours.appendChild(pill);
-        hours.querySelectorAll('.plan-week-hour-label').forEach((label, i) => {
-            const at = (WEEK_VIEW_START_HOUR + i) * 60;
-            if (Math.abs(at - minutes) < 17) label.classList.add('is-under-now');
-        });
+        const marker = document.createElement('div');
+        marker.className = 'plan-week-now-marker';
+        marker.style.top = `${((minutes - rangeStart) / 60) * WEEK_VIEW_HOUR_HEIGHT}px`;
+        grid.appendChild(marker);
     }
 
-    /*
-      The week opens at the working day: the hours from 07:00 are at the top,
-      under the rows that stay in view (the Roadmap, the goals and Due: see
-      the sticky rows). With today in view late in the day, it opens at the
-      time of day instead, so that "now" is in view.
-    */
+    // The week opens at its top: the Roadmap, the goals and the tasks due
+    // are what a week is read for first, and the hours are below them. It
+    // used to open at the time of day, which late in the day put all of
+    // that out of sight.
     function scrollWeekViewToTop() {
-        if (calendarViewMode !== 'week' || !calendarContainer || !container) return;
-        const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
-        const column = grid && grid.querySelector('.plan-week-day-column');
-        const timeGrid = column && column.querySelector('.plan-week-time-grid');
-        if (!timeGrid) {
-            calendarContainer.scrollTop = 0;
-            return;
-        }
-        const minuteY = minutes => ((minutes - WEEK_VIEW_START_HOUR * 60) / 60) * WEEK_VIEW_HOUR_HEIGHT;
-        // The hours that show under the rows that stay in view.
-        // From the day's name down to the hours. (Not from the name's
-        // offsetTop: a stuck name gives where it is stuck.)
-        let pinned = 0;
-        for (let at = timeGrid; at && at !== column; at = at.offsetParent) pinned += at.offsetTop;
-        const shown = calendarContainer.clientHeight - pinned;
-        // A little room over the hour, so that its number is not cut.
-        let y = Math.max(0, minuteY(WEEK_VIEW_OPEN_HOUR * 60) - 6);
-        const now = viewNow();
-        const { from, to } = weekVisibleKeys();
-        if (now.key >= from && now.key <= to) {
-            const nowY = minuteY(now.minutes);
-            if (nowY > y + shown - WEEK_VIEW_HOUR_HEIGHT) y = Math.max(0, nowY - shown / 3);
-        }
-        calendarContainer.scrollTop = grid.offsetTop + y;
-        updateWeekHeadCover();
+        if (calendarViewMode !== 'week' || !calendarContainer) return;
+        calendarContainer.scrollTop = 0;
     }
 
     function createMonthColumn(month, year) {
         const col = document.createElement('div');
-        col.className = 'plan-month-column' + (month === 0 ? ' is-year-start' : '');
+        col.className = 'plan-month-column';
         col.dataset.month = month;
         col.dataset.year = year;
 
         const header = document.createElement('div');
         header.className = 'plan-month-header';
         const monthName = currentLanguage === 'da' ? MONTHS_DA[month] : MONTHS_EN[month];
-        header.textContent = monthName;
-        // Mark the year only on January, where the year turns over.
-        if (month === 0) {
-            const yearEl = document.createElement('span');
-            yearEl.className = 'plan-month-year';
-            yearEl.textContent = String(year);
-            header.appendChild(yearEl);
-        }
+        // Add year if different from today's year
+        const showYear = year !== new Date().getFullYear();
+        header.textContent = showYear ? `${monthName} ${year}` : monthName;
         col.appendChild(header);
 
         const days = document.createElement('div');
@@ -7606,8 +5000,7 @@ const PlanModule = (function () {
             const isToday = date.toDateString() === new Date().toDateString();
 
             const row = document.createElement('div');
-            row.className = 'plan-day-row' + (isWeekend ? ' weekend' : '') +
-                (weekday === 5 ? ' saturday' : '') + (isToday ? ' today' : '');
+            row.className = 'plan-day-row' + (isWeekend ? ' weekend' : '') + (isToday ? ' today' : '');
             row.dataset.dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
             const dayName = document.createElement('span');
@@ -7634,7 +5027,7 @@ const PlanModule = (function () {
             }
             row.appendChild(noteArea);
 
-            if (date.getDay() === weekStartDay()) {
+            if (weekday === 6) {
                 const weekNum = document.createElement('span');
                 weekNum.className = 'plan-week-number';
                 weekNum.textContent = getWeekNumber(date);
@@ -7647,24 +5040,15 @@ const PlanModule = (function () {
         return col;
     }
 
-    // The ISO number (Monday to Sunday) of the week that starts on `date`.
-    // A week that starts on a Sunday or a Saturday takes the number of the
-    // Monday in it.
     function getWeekNumber(date) {
-        const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-        d.setDate(d.getDate() + ((1 - d.getDay() + 7) % 7));
-        // The Thursday of that ISO week decides its year.
-        d.setDate(d.getDate() + 3);
-        const jan1 = new Date(d.getFullYear(), 0, 1);
-        return 1 + Math.floor(Math.round((d - jan1) / 86400000) / 7);
+        const start = new Date(date.getFullYear(), 0, 1);
+        const diff = (date - start + ((start.getDay() + 6) % 7) * 86400000) / 86400000;
+        return Math.ceil(diff / 7);
     }
 
 
 
     let onCalendarKeyDown = null;
-    let onWeekStartChange = null;
-    let onPrefsChange = null;
-    let onHolidaysChange = null;
     let redrawAfterWritingTimer = null;
 
     function readerIsWriting() {
@@ -7690,11 +5074,6 @@ const PlanModule = (function () {
         if (selectedElements.length === 0) deselectElement();
     }
 
-    let freeformRenderFrame = 0;
-    let freeformRenderTimer = 0;
-    /** No frame in this time: the window is covered, so it is drawn without one. */
-    const FREEFORM_FRAME_WAIT_MS = 120;
-
     function renderFreeformElements() {
         // Skip rendering if a drag operation is in progress
         if (isDragInProgress) {
@@ -7714,28 +5093,6 @@ const PlanModule = (function () {
             return;
         }
 
-        /*
-         * In the next frame, so several re-draws in one frame draw once. The
-         * old items are taken away and the new ones drawn in the same go:
-         * with the old ones gone at once, the calendar stood empty until
-         * the frame came. A window that is covered by another gets no
-         * frames at all, and the calendar was empty when the reader came
-         * back to it. So a timer draws when no frame has come.
-         */
-        cancelFreeformRender();
-        freeformRenderFrame = requestAnimationFrame(drawFreeformElements);
-        freeformRenderTimer = setTimeout(drawFreeformElements, FREEFORM_FRAME_WAIT_MS);
-    }
-
-    function cancelFreeformRender() {
-        cancelAnimationFrame(freeformRenderFrame);
-        clearTimeout(freeformRenderTimer);
-        freeformRenderFrame = 0;
-        freeformRenderTimer = 0;
-    }
-
-    /** The old notes, events and lines go; what is made with the days stays. */
-    function clearFreeformElements() {
         // Clear canvas layer (for lines)
         canvasLayer.innerHTML = '';
 
@@ -7770,448 +5127,103 @@ const PlanModule = (function () {
                     }
                 }            });
         }
-    }
 
-    function drawFreeformElements() {
-        cancelFreeformRender();
-        if (!isInitialized || !container) return;
-        // A drag or a note begun since this was asked for: as when it was asked.
-        if (isDragInProgress || readerIsWriting()) {
-            renderFreeformElements();
-            return;
-        }
-        clearFreeformElements();
-        // Force reflow to ensure all layout calculations are complete
-        // This is needed because getBoundingClientRect needs accurate positions
-        // Get IDs of visible calendars
-        const visibleCalendarIds = calendars
-            .filter(c => c.visible !== false && calendarShownForPeople(c))
-            .map(c => c.id);
+        // Use requestAnimationFrame to ensure DOM is laid out before measuring positions
+        requestAnimationFrame(() => {
+            // Force reflow to ensure all layout calculations are complete
+            // This is needed because getBoundingClientRect needs accurate positions
+            // Get IDs of visible calendars
+            const visibleCalendarIds = calendars.filter(c => c.visible !== false).map(c => c.id);
 
-        // Filter function to check if item should be shown
-        const view = calendarViewMode === 'week' ? 'week' : 'months';
-        const replaced = (activeEventDraft && activeEventDraft.replacesEventUid) || '';
-        const isVisible = item => {
-            // The event being changed in the form: its draft shows.
-            if (replaced && item.source === 'calendar' && String(item.calendarEventUid || '') === replaced) return false;
-            if (!matchesSearch(item.text, item.label)) return false;
-            if (item.source !== 'calendar') return true; // User items always visible
-            if (!visibleCalendarIds.includes(item.calendarId)) return false;
-            if (item.found) return true;
-            // An unmarked event, read because one view shows all: shown
-            // only in a view that does. One kept from before the mark was
-            // recorded has none, and shows.
-            if (item.marked !== false) return true;
-            const cal = calendars.find(c => c.id === item.calendarId);
-            return Boolean(cal) && calendarShowsAll(cal, view);
-        };
-
-        if (calendarViewMode === 'week') {
-            renderWeekFreeformElements(isVisible);
-            // A re-draw (a sync as the window comes back, say) makes the
-            // days again, and the new event being made goes with them.
-            renderEventDraft();
-            return;
-        }
-
-        // The days first: a day opened in place is taller, and the lines
-        // are measured against the rows.
-        renderMonthDays(freeformNotes.filter(isVisible));
-
-        repairLineDays();
-
-        // Render all lines (user-drawn AND calendar-synced)
-        monthBarLanes = laneMonthBars(freeformLines.filter(isVisible));
-        freeformLines.filter(isVisible).forEach(l => {
-            renderLineOrSplit(l, canvasLayer);
-        });
-
-
-        placeMonthBarNames();
-
-        restoreSelectionAfterRedraw();
-        renderEventDraft();
-    }
-
-    // A calendar on the board with no colour of its own: its events, its
-    // box in the Calendars list and its dot in the bar are all drawn in
-    // this one, the first of the palette. The events once had a blue of
-    // their own, so they did not match the colour the list showed as set.
-    const CALENDAR_DEFAULT_COLOUR = '#7da9c8';
-
-    /**
-     * The colour the board draws a calendar's events in, or null when the
-     * calendar is not on the board. Found by account and calendar; then by
-     * the calendar alone, since one calendar can be on the board from
-     * another account than the one the event box names.
-     */
-    /**
-     * The Google calendars on the board, in the order of the Calendars
-     * drawer: the event box lists them in the same order.
-     */
-    function calendarOrder() {
-        return calendars
-            .filter(c => c.kind === 'google' && c.calendarId)
-            .map(c => ({ accountEmail: c.accountEmail || '', calendarId: c.calendarId }));
-    }
-
-    /** Whether new events of a calendar start as private: a choice in its settings. */
-    function calendarStartsPrivate(accountEmail, providerCalendarId) {
-        const email = (accountEmail || '').toLowerCase();
-        return calendars.some(c => c.kind === 'google' && c.newEventsPrivate === true
-            && c.calendarId === providerCalendarId && (c.accountEmail || '').toLowerCase() === email);
-    }
-
-    function calendarColor(accountEmail, providerCalendarId) {
-        if (!providerCalendarId) return null;
-        const email = (accountEmail || '').toLowerCase();
-        const google = calendars.filter(c => c.kind === 'google' && c.calendarId === providerCalendarId);
-        const matched = google.find(c => (c.accountEmail || '').toLowerCase() === email) || google[0];
-        return matched ? (matched.fontColor || CALENDAR_DEFAULT_COLOUR) : null;
-    }
-
-    /**
-     * The guests of the events on the board, one of each address, the most
-     * met first: the event box suggests them for a new event's guests.
-     */
-    function knownGuests() {
-        const byEmail = new Map();
-        const take = item => (Array.isArray(item.attendees) ? item.attendees : []).forEach(guest => {
-            const email = guest && typeof guest.email === 'string' ? guest.email.trim() : '';
-            // A room or a calendar of its own, not a person.
-            if (!email || guest.self || /@(resource|group)\.calendar\.google\.com$/i.test(email)) return;
-            const key = email.toLowerCase();
-            const known = byEmail.get(key) || { email, name: '', count: 0 };
-            known.count += 1;
-            if (!known.name && guest.displayName) known.name = guest.displayName;
-            byEmail.set(key, known);
-        });
-        calendarEventsCache.notes.forEach(take);
-        calendarEventsCache.lines.forEach(take);
-        return Array.from(byEmail.values())
-            .sort((a, b) => b.count - a.count)
-            .map(({ email, name }) => (name ? { email, name } : { email }));
-    }
-
-    function resolveCalendarColor(accountEmail, providerCalendarId) {
-        return calendarColor(accountEmail, providerCalendarId) || '#1f5f55';
-    }
-
-    /*
-      In Months, an event over several days is drawn as one bar down those
-      days, from the first day's top to the last day's foot, as it will
-      look once it is made. A month's column has its own piece; the name
-      is on the first. Used while the pointer drags over the days, and for
-      the event being made.
-    */
-    function drawMonthDraftSpan(first, last, text, color) {
-        if (!container) return;
-        container.querySelectorAll('.plan-month-draft-span').forEach((el) => el.remove());
-        if (!first || !last) return;
-        let named = false;
-        container.querySelectorAll('.plan-month-column').forEach((col) => {
-            const rows = Array.from(col.querySelectorAll('.plan-day-row[data-date-key]'))
-                .filter((row) => row.dataset.dateKey >= first && row.dataset.dateKey <= last);
-            if (!rows.length) return;
-            const days = rows[0].parentElement;
-            if (!days) return;
-            if (getComputedStyle(days).position === 'static') days.style.position = 'relative';
-            const box = rectOf(days);
-            const top = rectOf(rows[0]);
-            const foot = rectOf(rows[rows.length - 1]);
-            const area = rows[0].querySelector('.plan-note-area') || rows[0];
-            const areaBox = rectOf(area);
-            const el = document.createElement('div');
-            el.className = 'plan-month-event-draft plan-month-draft-span';
-            el.style.setProperty('--draft-color', color);
-            el.style.top = `${top.top - box.top + 3}px`;
-            el.style.height = `${Math.max(16, foot.bottom - top.top - 6)}px`;
-            el.style.left = `${areaBox.left - box.left + 4}px`;
-            el.style.width = `${Math.max(40, areaBox.right - areaBox.left - 12)}px`;
-            if (!named) {
-                el.textContent = text;
-                named = true;
-            }
-            days.appendChild(el);
-        });
-    }
-
-    /*
-     * The task being written in the form's To-Do tab, on its due day as it
-     * will look: in a month day, or in the week's Due row. Only drawn;
-     * nothing on it answers a click.
-     */
-    let activeTaskDraft = null; // { dateKey, name }
-
-    function renderTaskDraft() {
-        if (!container) return;
-        container.querySelectorAll('.calendar-task--draft').forEach((el) => el.remove());
-        const draft = activeTaskDraft;
-        if (!draft) return;
-        const week = calendarViewMode === 'week';
-        const home = week
-            ? container.querySelector(`.plan-week-allday-row[data-date-key="${draft.dateKey}"]`)
-            : (() => {
-                const row = container.querySelector(`.plan-day-row[data-date-key="${draft.dateKey}"]`);
-                return row && (row.querySelector('.plan-note-area') || row);
-            })();
-        if (!home) return;
-        const el = document.createElement('span');
-        el.className = `${week ? 'plan-week-allday-item' : 'plan-note-text'} calendar-task calendar-task--draft`;
-        el.appendChild(createTaskIcon({ icon: [], initials: '' }));
-        const words = document.createElement('span');
-        words.className = 'calendar-task-name';
-        words.textContent = draft.name.trim() || tx('New task', 'Ny opgave');
-        el.appendChild(words);
-        // First of the day's tasks, where the task goes once it is added:
-        // at the end, a full Due row hid it.
-        const firstTask = home.querySelector('.calendar-task');
-        if (firstTask) firstTask.before(el);
-        else home.appendChild(el);
-    }
-
-    function setTaskDraft(draft) {
-        activeTaskDraft = draft && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.dateKey))
-            ? { dateKey: String(draft.dateKey), name: String(draft.name || '') }
-            : null;
-        if (isInitialized) renderTaskDraft();
-    }
-
-    /** One day's part of the event in the form, as weekEventParts has it. */
-    function drawWeekEventDraft(draft, part, title, color) {
-        const grid = container.querySelector(`.plan-week-time-grid[data-date-key="${part.dateKey}"]`);
-        if (!grid) return;
-        const range = weekGridRange();
-        const from = Math.max(range.start, Math.min(part.from, range.end - WEEK_BLOCK_SHORTEST_MINUTES));
-        const to = Math.min(range.end, Math.max(part.to, from + WEEK_BLOCK_SHORTEST_MINUTES));
-        const el = document.createElement('div');
-        el.className = 'plan-week-event-draft plan-week-event-draft--live' +
-            (part.first ? '' : ' continues-before') + (part.last ? '' : ' continues-after');
-        el.style.setProperty('--draft-color', color);
-        el.style.top = `${weekMinutesToTop(from)}px`;
-        el.style.height = `${Math.max(24, weekMinutesToTop(to) - weekMinutesToTop(from))}px`;
-        const titleEl = document.createElement('div');
-        titleEl.className = 'plan-week-event-draft-title';
-        titleEl.textContent = title;
-        const hoursEl = document.createElement('div');
-        hoursEl.className = 'plan-week-event-draft-hours';
-        hoursEl.textContent = part.first && part.last
-            ? formatWeekBlockHours(from, to % (24 * 60))
-            : formatWeekBlockHours(draft.startMinutes, draft.endMinutes);
-        el.appendChild(titleEl);
-        el.appendChild(hoursEl);
-        grid.appendChild(el);
-    }
-
-    function renderEventDraft() {
-        if (!container) return;
-        renderTaskDraft();
-        drawMonthDraftSpan(null);
-        container.querySelectorAll('.plan-week-event-draft--live, .plan-month-event-draft').forEach((el) => el.remove());
-        container.querySelectorAll('.plan-day-row.is-draft-span').forEach((el) => el.classList.remove('is-draft-span'));
-        // The all-day draft is a bar of the All-day row (drawWeekAllDay).
-        if (calendarViewMode === 'week' && (weekAllDayDraftDrawn || weekAllDayDraftEntry())) drawWeekAllDay();
-        if (!activeEventDraft) return;
-
-        const draft = activeEventDraft;
-        const color = eventTint(draft.color || resolveCalendarColor(draft.accountEmail, draft.providerCalendarId));
-        const title = (draft.title || '').trim() || tx('New Event', 'Ny begivenhed');
-
-        if (calendarViewMode === 'week') {
-            if (!draft.isAllDay && typeof draft.startMinutes === 'number') {
-                weekEventParts(draft).forEach((part) => drawWeekEventDraft(draft, part, title, color));
-            }
-            return;
-        }
-
-        // Months view: an event over several days is one bar down them
-        // all; on one day, or with times, a compact pill on its first day.
-        if (draft.isAllDay && draft.endDateKey && draft.endDateKey > draft.dateKey) {
-            drawMonthDraftSpan(draft.dateKey, draft.endDateKey, title, color);
-            return;
-        }
-        const row = container.querySelector(`.plan-day-row[data-date-key="${draft.dateKey}"]`);
-        const area = row && (row.querySelector('.plan-note-area') || row);
-        if (!area) return;
-        const pill = document.createElement('div');
-        pill.className = 'plan-month-event-draft';
-        pill.style.setProperty('--draft-color', color);
-        const prefix = !draft.isAllDay && typeof draft.startMinutes === 'number'
-            ? `${formatMinutesAsTime(draft.startMinutes)} `
-            : '';
-        pill.textContent = `${prefix}${title}`;
-        area.appendChild(pill);
-    }
-
-    function setEventDraft(draft) {
-        const replacedBefore = (activeEventDraft && activeEventDraft.replacesEventUid) || '';
-        activeEventDraft = draft || null;
-        const replacedNow = (activeEventDraft && activeEventDraft.replacesEventUid) || '';
-        // The colour of the last event made is kept for the next one; a
-        // change to an event that is there is not a new event.
-        if (draft && draft.color && !replacedNow) {
-            try { localStorage.setItem(NEW_EVENT_COLOUR_KEY, draft.color); } catch { /* storage is off */ }
-        }
-        if (!isInitialized) return;
-        // A draft of a change is drawn in the event's place: the event
-        // itself goes out of the page, or comes back (renderFreeformElements,
-        // which draws the draft after it).
-        if (replacedBefore !== replacedNow) renderFreeformElements();
-        else renderEventDraft();
-    }
-
-    /** Events of a picked calendar as the board draws them, in the calendar's colours. */
-    function boardItemsOf(cal, events, options) {
-        const result = window.CalendarSync.syncBoardEvents(events, options);
-        result.notes.forEach((n) => {
-            n.source = 'calendar';
-            n.calendarId = cal.id;
-            n.calendarSourceId = cal.id;
-            n.calendarKind = 'google';
-            n.accountEmail = cal.accountEmail || null;
-            n.providerCalendarId = cal.calendarId || null;
-            n.calendarName = cal.name;
-            n.fontFamily = cal.fontFamily || 'Inter';
-            n.fontColor = cal.fontColor || CALENDAR_DEFAULT_COLOUR;
-        });
-        result.lines.forEach((l) => {
-            l.source = 'calendar';
-            l.calendarId = cal.id;
-            l.calendarSourceId = cal.id;
-            l.calendarKind = 'google';
-            l.accountEmail = cal.accountEmail || null;
-            l.providerCalendarId = cal.calendarId || null;
-            l.calendarName = cal.name;
-            l.color = cal.lineColor || '#4a90e2';
-            l.fontFamily = cal.fontFamily || 'Inter';
-            l.fontColor = cal.fontColor || CALENDAR_DEFAULT_COLOUR;
-        });
-        return result;
-    }
-
-    /*
-     * The event picked in the search. The board reads fourteen months, and
-     * the event can be from any year, or not marked for this view. So it is
-     * kept apart, and drawn with the others (putCalendarEventsOnScreen)
-     * until another one is picked.
-     */
-    let foundEvent = null;
-
-    function keepFoundEvent(cal, event) {
-        const { notes, lines } = boardItemsOf(cal, [event], { markedOnly: false, anyDate: true });
-        [...notes, ...lines].forEach((item) => { item.found = true; });
-        foundEvent = { uid: event.uid, notes, lines };
-    }
-
-    function upsertCalendarEvent(payload) {
-        if (!isInitialized || !payload || !payload.event || !window.CalendarSync) return false;
-        const email = (payload.accountEmail || '').toLowerCase();
-        const cal = calendars.find(
-            (c) =>
-                c.kind === 'google' &&
-                (c.accountEmail || '').toLowerCase() === email &&
-                c.calendarId === payload.providerCalendarId
-        );
-        if (!cal) return false;
-
-        const result = boardItemsOf(cal, [payload.event], { markedOnly: !calendarReadsAll(cal) });
-        // The search found it in a year the board does not read: it stays on screen, changed.
-        if (foundEvent && [payload.event.uid, payload.replaceEventId].includes(foundEvent.uid)) keepFoundEvent(cal, payload.event);
-        const dropIds = new Set([payload.event.uid, payload.replaceEventId].filter(Boolean));
-        changeLastCalendarFeed(cal.id, (event) => dropIds.has(event.uid), payload.event);
-        const nextNotes = calendarEventsCache.notes
-            .filter((n) => !dropIds.has(n.calendarEventUid))
-            .concat(result.notes);
-        const nextLines = calendarEventsCache.lines
-            .filter((l) => !dropIds.has(l.calendarEventUid))
-            .concat(result.lines);
-        showCalendarItems(nextNotes, nextLines);
-        return true;
-    }
-
-    /*
-     * The last answer of the calendars is kept and drawn again when a sync
-     * comes soon after it (CALENDAR_FEED_FLOOR_MS). So a change the host
-     * makes to one event is made in that answer too. Without it, an event
-     * that was deleted came back on the next sync, and one that was moved
-     * went back to its old time, until the calendars were read again.
-     * `calendarId` null: in every calendar's answer.
-     */
-    function changeLastCalendarFeed(calendarId, goes, added) {
-        Object.keys(lastCalendarFeeds).forEach((id) => {
-            const feed = lastCalendarFeeds[id];
-            if (!feed || !Array.isArray(feed.events)) return;
-            if (calendarId && id !== calendarId) return;
-            feed.events = feed.events.filter((event) => !goes(event));
-            if (added) feed.events.push(added);
-        });
-    }
-
-    /*
-     * "Show in Months view" from an event's menu or card: the reader's own
-     * private mark on their copy (calendar-months-mark.ts), on every event of
-     * a series. The board and the kept answer of the calendar change at once;
-     * a refusal puts them back and the promise fails, for the host to say so.
-     * `ref`: the item, or its event id with its board calendar.
-     */
-    function eventShowsInMonths(item) {
-        return item.monthsMark === true
-            || /^(redd-do|dh-to-do)/i.test(String(item.rawDescription || '').trim());
-    }
-
-    function setEventMonthsMark(ref, on) {
-        const all = calendarEventsCache.notes.concat(calendarEventsCache.lines);
-        const given = ref && ref.sourceLine ? ref.sourceLine : ref;
-        const item = given && given.calendarEventUid ? given : all.find((x) =>
-            ref && x.calendarEventUid === ref.eventId
-            && (!ref.calendarSourceId || x.calendarId === ref.calendarSourceId));
-        if (!item || !markEvent || item.calendarKind !== 'google') {
-            return Promise.reject(new Error('This event cannot be marked here'));
-        }
-        const seriesId = item.recurringEventId || item.calendarEventUid;
-        const inSeries = (x) => x.calendarId === item.calendarId
-            && (x.recurringEventId || x.calendarEventUid) === seriesId;
-        const apply = (value) => {
-            const feed = lastCalendarFeeds[item.calendarId];
-            if (feed && Array.isArray(feed.events)) {
-                feed.events = feed.events.map((event) =>
-                    (event.recurringEventId || event.uid) === seriesId ? { ...event, marked: value } : event);
-            }
-            const change = (x) => {
-                if (!inSeries(x)) return x;
-                const next = { ...x, monthsMark: value };
-                next.marked = eventShowsInMonths(next);
-                return next;
+            // Filter function to check if item should be shown
+            const view = calendarViewMode === 'week' ? 'week' : 'months';
+            const isVisible = item => {
+                if (!matchesSearch(item.text, item.label)) return false;
+                if (item.source !== 'calendar') return true; // User items always visible
+                if (!visibleCalendarIds.includes(item.calendarId)) return false;
+                // An unmarked event, read because one view shows all: shown
+                // only in a view that does. One kept from before the mark was
+                // recorded has none, and shows.
+                if (item.marked !== false) return true;
+                const cal = calendars.find(c => c.id === item.calendarId);
+                return Boolean(cal) && calendarShowsAll(cal, view);
             };
-            showCalendarItems(calendarEventsCache.notes.map(change), calendarEventsCache.lines.map(change));
-        };
-        apply(on);
-        return Promise.resolve()
-            .then(() => markEvent({
-                accountEmail: item.accountEmail || '',
-                calendarId: item.providerCalendarId || '',
-                eventId: seriesId,
-                marked: on,
-            }))
-            .catch((err) => {
-                apply(!on);
-                throw err;
-            });
-    }
 
-    // `seriesId`: every event of that repeating series goes too.
-    /** `seriesId`: the events of the series too; with `from`, those that start then or later. */
-    function removeCalendarEvent(eventId, seriesId, from) {
-        if (!isInitialized || !eventId) return;
-        if (foundEvent && foundEvent.uid === eventId) foundEvent = null;
-        const late = (start) => !from || Date.parse(start) >= Date.parse(from);
-        changeLastCalendarFeed(null, (event) => event.uid === eventId
-            || Boolean(seriesId && (event.uid === seriesId || event.recurringEventId === seriesId) && late(event.start)));
-        const stays = (item) => item.calendarEventUid !== eventId
-            && !(seriesId && item.recurringEventId === seriesId && late(item.rawStart));
-        const nextNotes = calendarEventsCache.notes.filter(stays);
-        const nextLines = calendarEventsCache.lines.filter(stays);
-        showCalendarItems(nextNotes, nextLines);
+            if (calendarViewMode === 'week') {
+                renderWeekFreeformElements(isVisible);
+                return;
+            }
+
+            // The days first: a day opened in place is taller, and the lines
+            // are measured against the rows.
+            renderMonthDays(freeformNotes.filter(isVisible));
+
+            repairLineDays();
+
+            // Render all lines (user-drawn AND calendar-synced)
+            freeformLines.filter(isVisible).forEach(l => {
+                renderLineOrSplit(l, canvasLayer);
+            });
+
+
+            // Helper to render a line, splitting it if it crosses month boundaries
+            function renderLineOrSplit(line, container) {
+                if (!line.startDate || !line.endDate) {
+                    // Legacy line without dates, just render
+                    container.appendChild(createLine(line));
+                    return;
+                }
+
+                const startParts = line.startDate.split('-').map(Number);
+                const endParts = line.endDate.split('-').map(Number);
+
+                // Check if year and month are the same
+                if (startParts[0] === endParts[0] && startParts[1] === endParts[1]) {
+                    // Same month, render normally
+                    container.appendChild(createLine(line));
+                    return;
+                }
+
+                // Crosses month boundary - split into segments
+                let currentYear = startParts[0];
+                let currentMonth = startParts[1];
+
+                // Loop from start month to end month
+                while (currentYear < endParts[0] || (currentYear === endParts[0] && currentMonth <= endParts[1])) {
+                    const isFirstSegment = currentYear === startParts[0] && currentMonth === startParts[1];
+                    const isLastSegment = currentYear === endParts[0] && currentMonth === endParts[1];
+
+                    const segmentStart = isFirstSegment ? line.startDate :
+                        `${currentYear}-${String(currentMonth).padStart(2, '0')}-01`;
+
+                    // Calculate last day of current month
+                    const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
+                    const segmentEnd = isLastSegment ? line.endDate :
+                        `${currentYear}-${String(currentMonth).padStart(2, '0')}-${daysInMonth}`;
+
+                    // Clone line properties
+                    const segment = { ...line };
+                    // Generate a transient ID for the segment so it doesn't conflict
+                    segment.id = line.id + `-seg-${currentYear}-${currentMonth}`;
+                    segment.startDate = segmentStart;
+                    segment.endDate = segmentEnd;
+                    // Tag so createLine still renders single-day tail segments as vertical bars
+                    segment.isMultiDaySegment = true;
+
+                    // Render this segment
+                    container.appendChild(createLine(segment));
+
+                    // Move to next month
+                    currentMonth++;
+                    if (currentMonth > 12) {
+                        currentMonth = 1;
+                        currentYear++;
+                    }
+                }
+            }
+
+            restoreSelectionAfterRedraw();
+        });
     }
 
     /*
@@ -8346,32 +5358,6 @@ const PlanModule = (function () {
         }
     }
 
-    function roadmapOrderKey() {
-        return STORAGE_PREFIX + 'roadmap-order';
-    }
-
-    /** The Roadmap's parts in the order they were dragged into. */
-    function sortRoadmapCategories(categories) {
-        let order = [];
-        try {
-            const saved = JSON.parse(localStorage.getItem(roadmapOrderKey()) || '[]');
-            if (Array.isArray(saved)) order = saved;
-        } catch (e) { /* none kept */ }
-        if (!order.length) return categories;
-        const rank = id => { const at = order.indexOf(id); return at < 0 ? order.length : at; };
-        return categories.map((c, i) => [c, i])
-            .sort((a, b) => rank(a[0].id) - rank(b[0].id) || a[1] - b[1])
-            .map(pair => pair[0]);
-    }
-
-    function writeRoadmapOrder(ids) {
-        try {
-            localStorage.setItem(roadmapOrderKey(), JSON.stringify(ids));
-        } catch (e) {
-            /* private window: the order lasts this visit */
-        }
-    }
-
     function writeRoadmapView(view) {
         try {
             localStorage.setItem(roadmapViewKey(), JSON.stringify(view));
@@ -8421,55 +5407,10 @@ const PlanModule = (function () {
         return known.length === goalPeople.length ? null : known;
     }
 
-    /*
-     * The person a calendar belongs to, or null: the one set in the
-     * Calendars list, else a guess from the addresses. A person's main
-     * calendar has their address as its id, whichever account reads it; any
-     * other calendar is its account's. A calendar of an address that is
-     * nobody on the board (the team's) belongs to nobody. Not every person
-     * has an address, so the guess can be wrong: the list shows it and
-     * lets the reader set it.
-     */
-    function calendarOwnerId(cal) {
-        // Set by hand in the Calendars list ("Belongs to").
-        if (cal.ownerId === 'none') return null;
-        if (cal.ownerId && goalPeople.some((p) => p.id === cal.ownerId)) return cal.ownerId;
-        const byEmail = (email) => {
-            const wanted = String(email || '').trim().toLowerCase();
-            const person = wanted && goalPeople.find((p) => p.email === wanted);
-            return person ? person.id : null;
-        };
-        return byEmail(cal.calendarId) || byEmail(cal.accountEmail);
-    }
-
-    /*
-     * The people switch is for the calendars too: on "Me", or with faces
-     * picked, a calendar of a person who is not picked is not shown. A
-     * calendar that belongs to nobody on the board always shows. On
-     * "Everyone" all show. The tick in the Calendars list is not changed.
-     */
-    function calendarShownForPeople(cal) {
-        const picked = pickedTaskPeople();
-        if (picked === null) return true;
-        const owner = calendarOwnerId(cal);
-        return owner === null || picked.includes(owner);
-    }
-
-    /*
-     * Whether a task is one of these people's: one of them is on it. The
-     * reader has more, as on the board: the tasks nobody is on that the
-     * reader made (task.mine, from the host).
-     */
-    function taskIsFor(task, who) {
-        if (task.assigneeIds.some((id) => who.includes(id))) return true;
-        return task.mine === true && task.assigneeIds.length === 0
-            && mePersonId !== null && who.includes(mePersonId);
-    }
-
     function taskShownForPeople(task) {
         const picked = pickedTaskPeople();
         if (picked === null) return true;
-        return taskIsFor(task, picked);
+        return task.assigneeIds.some((id) => picked.includes(id));
     }
 
     /*
@@ -8489,27 +5430,19 @@ const PlanModule = (function () {
                 id: String(l.id),
                 name: String(l.name),
                 initials: l.initials ? String(l.initials).slice(0, 2) : '',
-                picture: typeof l.picture === 'string' && /^data:image\//.test(l.picture) ? l.picture : '',
                 icon: Array.isArray(l.icon)
                     ? l.icon.filter((shape) => Array.isArray(shape) && TASK_ICON_TAGS.includes(shape[0]))
                     : [],
                 groupId: l.groupId ? String(l.groupId) : null,
                 groupName: l.groupName ? String(l.groupName) : null,
             }));
-        // A to Z inside each group; the groups keep the board's order. The
-        // board's own order of lists said nothing to a reader of the menu.
-        const groupAt = new Map();
-        next.forEach((l) => { if (!groupAt.has(l.groupId)) groupAt.set(l.groupId, groupAt.size); });
-        const collator = new Intl.Collator(currentLanguage === 'da' ? 'da' : 'en', { sensitivity: 'base', numeric: true });
-        next.sort((a, b) => groupAt.get(a.groupId) - groupAt.get(b.groupId) || collator.compare(a.name, b.name));
         const key = JSON.stringify(next);
         if (key === taskListsKey) return;
         taskListsKey = key;
         taskLists = next;
         if (container && isInitialized) {
-            // Drawn again in the same frame: the events too, so nothing blinks.
             renderCalendar();
-            renderFreeformElements();
+            scheduleLayoutRefresh();
         }
     }
 
@@ -8693,37 +5626,29 @@ const PlanModule = (function () {
      * it is in gives it one). So the strip is as tall as the week needs.
      */
     function packWeekRoadmapLanes() {
-        const packed = packWeekLanes(weekRoadmapEntries);
-        weekRoadmapLanes = packed.lanes;
-        weekRoadmapLaneCount = packed.count;
-    }
-
-    /** Lines for bars of { id, start, end }, as packWeekRoadmapLanes says. */
-    function packWeekLanes(entries) {
         const shown = weekVisibleKeys();
         const drawn = weekDrawnKeys();
         const inWeek = item => item.start <= shown.to && item.end >= shown.from;
         const lines = [];   // per line, the [start, end] it holds
         const free = (line, start, end) => line.every(([a, b]) => b < start || a > end);
-        const lanes = new Map();
-        entries.filter(inWeek).forEach(item => {
+        weekRoadmapLanes = new Map();
+        weekRoadmapEntries.filter(inWeek).forEach(item => {
             const start = item.start < drawn.from ? drawn.from : item.start;
             const end = item.end > drawn.to ? drawn.to : item.end;
             let lane = lines.findIndex(line => free(line, start, end));
             if (lane === -1) lane = lines.push([]) - 1;
             lines[lane].push([start, end]);
-            lanes.set(item.id, lane);
+            weekRoadmapLanes.set(item.id, lane);
         });
-        const count = lines.length;
-        entries.filter(item => !inWeek(item)).forEach(item => {
+        weekRoadmapLaneCount = lines.length;
+        weekRoadmapEntries.filter(item => !inWeek(item)).forEach(item => {
             const start = item.start < drawn.from ? drawn.from : item.start;
             const end = item.end > drawn.to ? drawn.to : item.end;
             const lane = lines.findIndex(line => free(line, start, end));
             if (lane === -1) return;
             lines[lane].push([start, end]);
-            lanes.set(item.id, lane);
+            weekRoadmapLanes.set(item.id, lane);
         });
-        return { lanes, count };
     }
 
     function weekRoadmapStripHeight() {
@@ -8762,14 +5687,12 @@ const PlanModule = (function () {
         const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
         const head = grid && grid.querySelector('.plan-week-day-column .plan-week-day-header');
         if (!grid || !head) return;
-        const pin = Math.max(0, calendarContainer.scrollTop - grid.offsetTop);
-        const cover = pin + head.offsetHeight;
-        grid.style.setProperty('--week-head-cover', `${head.offsetHeight}px`);
-        grid.classList.toggle('plan-week-grid--pinned', pin > 0);
-        setWeekStickyTops(grid);
-        // The hour labels too: one would stand beside the heads, level
-        // with the days' names. (The rows' names stick with their rows.)
-        grid.querySelectorAll('.plan-week-time-hours').forEach(el => {
+        const cover = Math.max(0, calendarContainer.scrollTop - grid.offsetTop + head.offsetHeight);
+        grid.style.setProperty('--week-head-cover', `${cover}px`);
+        // The hour labels and the names of the rows too: one would stand
+        // beside the heads, level with the days' names. Cut each in its own
+        // place in the grid.
+        grid.querySelectorAll('.plan-week-time-hours, .plan-week-row-label').forEach(el => {
             let from = 0;
             for (let at = el; at && at !== grid; at = at.offsetParent) from += at.offsetTop;
             const cut = Math.max(0, cover - from);
@@ -8777,652 +5700,11 @@ const PlanModule = (function () {
         });
     }
 
-    /*
-      The rows above the hours (the Roadmap, All-day, the day's goals and
-      Due) stay in view under the days' names while the hours scroll, as the
-      all-day row does in Apple Calendar. Each sticks (plan.css) at the top
-      this works out: the heights of the rows above it. They were moved down
-      by the scroll from here, a frame after the scroll, and a fast scroll
-      showed them sliding over the days.
-
-      The layers of bars (the Roadmap's, All-day's, the goals' pieces) stick
-      at the top of the grid, so their bars stand where the rows stand.
-    */
-    function weekStickyTops(grid) {
-        const col = grid.querySelector('.plan-week-day-column');
-        const tops = { head: 0, roadmap: 0, events: 0, goals: 0, due: 0 };
-        if (!col) return tops;
-        const head = col.querySelector('.plan-week-day-header');
-        const road = col.querySelector(':scope > .plan-week-roadmap-space');
-        const card = col.querySelector('.plan-week-day-card');
-        const events = card && card.querySelector('.plan-week-events-space');
-        const goals = card && card.querySelector('.plan-week-day-goals');
-        let at = head ? head.offsetHeight : 0;
-        tops.head = at;
-        tops.roadmap = at;
-        at += road ? road.offsetHeight : 0;
-        at += card ? card.clientTop : 0;
-        tops.events = at;
-        at += events ? events.offsetHeight : 0;
-        tops.goals = at;
-        at += goals ? goals.offsetHeight : 0;
-        tops.due = at;
-        return tops;
-    }
-
-    function setWeekStickyTops(grid) {
-        const tops = weekStickyTops(grid);
-        const set = (name, value) => {
-            const px = `${value}px`;
-            if (grid.style.getPropertyValue(name) !== px) grid.style.setProperty(name, px);
-        };
-        set('--pin-roadmap', tops.roadmap);
-        set('--pin-events', tops.events);
-        set('--pin-goals', tops.goals);
-        set('--pin-due', tops.due);
-        // The hours column has no card: its rows are the same heights
-        // without the card's border.
-        const gutter = grid.querySelector('.plan-week-time-gutter');
-        if (gutter) {
-            let at = 0;
-            gutter.querySelectorAll(':scope > :not(.plan-week-time-hours)').forEach(el => {
-                const px = `${at}px`;
-                if (el.style.top !== px) el.style.top = px;
-                at += el.offsetHeight;
-            });
-        }
-        return tops;
-    }
-
-    /*
-      The calendars' all-day events in the week: a row at the top of each
-      day's card, one line per event, and the bars on one layer over that
-      row, across the gaps, as the Roadmap's (drawWeekRoadmap). An event of
-      several days is one bar, as in Apple's Calendar.
-    */
-    const WEEK_ALLDAY_LANE = 22;
-    const WEEK_ALLDAY_GAP = 3;
-    let weekAllDayEntries = [];
-    // True while drawWeekAllDay has drawn a new event's bar, so a draft that
-    // ends or changes draws the row again.
-    let weekAllDayDraftDrawn = false;
-    /** A timed event dragged over the All-day band: { dateKey, title, color }. */
-    let weekAllDayDrop = null;
-    // The days a drag across the rows over the hours covers, while it goes.
-    let weekAllDayDrawing = null;
-
-    // The colour of the last new event's calendar, kept on this device, so a
-    // drag shows its bar in that colour before the host's form opens.
-    const NEW_EVENT_COLOUR_KEY = 'dh-calendar-new-event-colour';
-    function lastNewEventColour() {
-        try {
-            return localStorage.getItem(NEW_EVENT_COLOUR_KEY) || CALENDAR_DEFAULT_COLOUR;
-        } catch {
-            return CALENDAR_DEFAULT_COLOUR;
-        }
-    }
-
-    /** The all-day event being made, as an entry of the All-day row, or null. */
-    function weekAllDayDraftEntry() {
-        if (calendarViewMode !== 'week') return null;
-        // A timed event held over the All-day band: where it will be.
-        if (weekAllDayDrop) {
-            return {
-                id: 'draft',
-                start: weekAllDayDrop.dateKey,
-                end: weekAllDayDrop.dateKey,
-                title: weekAllDayDrop.title,
-                color: weekAllDayDrop.color,
-                isDraft: true,
-                isDrop: true,
-            };
-        }
-        if (weekAllDayDrawing) {
-            return {
-                id: 'draft',
-                start: weekAllDayDrawing.start,
-                end: weekAllDayDrawing.end,
-                title: tx('New Event', 'Ny begivenhed'),
-                color: lastNewEventColour(),
-                isDraft: true,
-            };
-        }
-        const draft = activeEventDraft;
-        if (!draft) return null;
-        if (!draft.isAllDay && typeof draft.startMinutes === 'number') return null;
-        const start = draft.dateKey;
-        const end = draft.endDateKey && draft.endDateKey >= start ? draft.endDateKey : start;
-        return {
-            id: 'draft',
-            start,
-            end,
-            title: (draft.title || '').trim() || tx('New Event', 'Ny begivenhed'),
-            color: draft.color || resolveCalendarColor(draft.accountEmail, draft.providerCalendarId),
-            isDraft: true,
-        };
-    }
-    let weekAllDayStripShown = '0px';
-
-    function weekEventsSpace() {
-        const space = document.createElement('div');
-        space.className = 'plan-week-events-space' + (weekAllDayStripShown === '0px' ? ' is-empty' : '');
-        space.style.height = weekAllDayStripShown;
-        return space;
-    }
-
-    /** Where `el` is in `grid`, in the calendar's own pixels. */
-    function offsetIn(el, grid) {
-        let top = 0;
-        let left = 0;
-        for (let at = el; at && at !== grid; at = at.offsetParent) {
-            top += at.offsetTop;
-            left += at.offsetLeft;
-        }
-        return { top, left };
-    }
-
-    /*
-     * The two ends of an all-day event's bar: a drag of one changes the
-     * event's first or last day. Only for an event the reader can change
-     * on Google, as a drag to another time is (movableEvent). An end that
-     * is in the days not drawn has no handle.
-     */
-    /** The days of the all-day event an end of which is being dragged. */
-    let weekAllDayResize = null;
-
-    /*
-     * An all-day event's bar is dragged as a whole: to another day in the
-     * band (it keeps its number of days), or down into the hours, where
-     * it becomes an event of one hour at that time. Only for an event the
-     * reader can change on Google. An event of more than one day stays an
-     * all-day event: it has no place in the hours of one day.
-     */
-    function allDayBarMove(bar, entry) {
-        const item = entry.item;
-        if (!moveEvent || !item) return false;
-        const uid = String(item.calendarEventUid || '');
-        if (item.calendarKind !== 'google' || !uid || uid.startsWith('temp-')) return false;
-        if (!canModifyCalendarNote(item)) return false;
-        const dayNumber = (key) => {
-            const [y, m, d] = key.split('-').map(Number);
-            return Math.round(Date.UTC(y, m - 1, d) / 86400000);
-        };
-        const dayKey = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
-        const oneDay = entry.start === entry.end;
-        // An event of one day can be a to-do: dropped on a day's Due row.
-        const canBeTask = oneDay && canNoteBeTask(item);
-        bar.classList.add('plan-week-allday-bar--movable');
-        bar.addEventListener('pointerdown', (event) => {
-            if (event.button !== 0) return;
-            if (event.target.closest('.plan-week-allday-end')) return;
-            const startX = pointerX(event);
-            const startY = pointerY(event);
-            const fromKey = weekDayKeyAtX(startX);
-            if (!fromKey) return;
-            // Up or down in the band, it takes another line (allDayLaneDrag).
-            const laneDrag = allDayLaneDrag(bar, entry);
-            let dragging = false;
-            let start = entry.start;
-            let end = entry.end;
-            let timeTarget = null;
-            let dueTarget = null;
-            // The bar's colours, read now: the band is drawn again during
-            // the drag, and a bar no longer on the page has no colours.
-            const barLook = getComputedStyle(bar);
-            // The edge and fill are the calendar's colour, as on an event
-            // in the hours: the bar itself has no edge.
-            const tint = item.fontColor ? eventTint(item.fontColor) : barLook.backgroundColor;
-            const look = { borderTopColor: tint, backgroundColor: tint, color: barLook.color };
-            const done = () => {
-                document.removeEventListener('pointermove', onMove);
-                document.removeEventListener('pointerup', onUp);
-                document.removeEventListener('pointercancel', onCancel);
-                weekAllDayResize = null;
-                weekAllDayReorder = null;
-                isWeekGoalDragInProgress = false;
-                showWeekBlockGhost(null);
-                showEventTaskDrop(null);
-            };
-            const onMove = (e) => {
-                if (!dragging) {
-                    if (Math.hypot(pointerX(e) - startX, pointerY(e) - startY) < GOAL_DRAG_THRESHOLD_PX) return;
-                    dragging = true;
-                    isWeekGoalDragInProgress = true;
-                    closeEventCard();
-                }
-                e.preventDefault();
-                // Over the hours: a pale block of one hour there.
-                dueTarget = canBeTask ? findWeekDueRowTarget(pointerX(e), pointerY(e)) : null;
-                showEventTaskDrop(dueTarget, noteDisplayText(item));
-                timeTarget = oneDay && !dueTarget ? findWeekTimeDropTarget(pointerX(e), pointerY(e)) : null;
-                showWeekBlockGhost(timeTarget, newEventMinutes(), 0, look);
-                // Over the hours or a Due row, the bar is on its own day.
-                const overKey = timeTarget || dueTarget ? null : weekDayKeyAtX(pointerX(e));
-                const shift = overKey ? dayNumber(overKey) - dayNumber(fromKey) : 0;
-                const nextStart = dayKey(dayNumber(entry.start) + shift);
-                const nextEnd = dayKey(dayNumber(entry.end) + shift);
-                const laneChanged = laneDrag
-                    ? laneDrag.update(timeTarget || dueTarget ? null : pointerY(e))
-                    : false;
-                if (nextStart === start && nextEnd === end && weekAllDayResize && !laneChanged) return;
-                start = nextStart;
-                end = nextEnd;
-                weekAllDayResize = { id: entry.id, start, end };
-                drawWeekAllDay();
-            };
-            const onCancel = () => {
-                done();
-                drawWeekAllDay();
-            };
-            const onUp = (upEvent) => {
-                const dragged = dragging;
-                const target = timeTarget;
-                const due = dueTarget;
-                // The new line is kept, unless the event goes to the hours or
-                // to a Due row.
-                if (dragged && laneDrag && !target && !due) laneDrag.keep();
-                done();
-                // A press with no drag draws nothing: a bar drawn again
-                // under the pointer took the click, and the double-click
-                // that opens the event, away from it.
-                if (!dragged) return;
-                drawWeekAllDay();
-                upEvent.preventDefault();
-                // The click that ends a drag is not a click on the event.
-                const swallow = (clickEvent) => {
-                    clickEvent.stopPropagation();
-                    clickEvent.preventDefault();
-                };
-                window.addEventListener('click', swallow, { capture: true, once: true });
-                setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-                if (due) {
-                    Promise.resolve(eventToTask(buildOpenedEventPayload(item), due.dateKey))
-                        .catch((err) => console.error('[Plan] Could not make the to-do:', err));
-                    return;
-                }
-                if (target) {
-                    Promise.resolve(moveEvent(buildOpenedEventPayload(item), {
-                        dateKey: target.dateKey,
-                        startMinutes: target.minutes,
-                        endMinutes: target.minutes + newEventMinutes(),
-                    })).catch((err) => console.error('[Plan] Could not give the event a time:', err));
-                    return;
-                }
-                if (start === entry.start && end === entry.end) return;
-                Promise.resolve(moveEvent(buildOpenedEventPayload(item), {
-                    dateKey: start,
-                    endDateKey: end,
-                    startMinutes: 0,
-                    endMinutes: 0,
-                    isAllDay: true,
-                })).catch((err) => console.error('[Plan] Could not move the event:', err));
-            };
-            document.addEventListener('pointermove', onMove);
-            document.addEventListener('pointerup', onUp);
-            document.addEventListener('pointercancel', onCancel);
-        });
-        return true;
-    }
-
-    /*
-     * The order of the all-day events, top to bottom, as the reader set it
-     * by dragging a bar up or down. Kept on this device, by the event's id
-     * on its calendar (or the bar's id), with a number for each: lower is
-     * higher up. Events with no number come after, in the usual order
-     * (first day, then the longest, then the name).
-     */
-    let weekAllDayOrder = null;
-    /** The bars as last drawn: { id, key, start, lane }. */
-    let weekAllDayDrawn = [];
-    let weekAllDayLaneCount = 0;
-    /** A bar being dragged to another line: { id, lane, base }. */
-    let weekAllDayReorder = null;
-
-    function allDayOrder() {
-        if (weekAllDayOrder) return weekAllDayOrder;
-        let stored = null;
-        try {
-            stored = JSON.parse(localStorage.getItem(WEEK_ALLDAY_ORDER_KEY) || 'null');
-        } catch {
-            stored = null;
-        }
-        weekAllDayOrder = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
-        return weekAllDayOrder;
-    }
-
-    function allDayOrderKey(entry) {
-        const uid = entry.item && entry.item.calendarEventUid;
-        return uid ? `u:${uid}` : entry.id;
-    }
-
-    function compareAllDayEntries(a, b) {
-        const order = allDayOrder();
-        const ra = order[allDayOrderKey(a)];
-        const rb = order[allDayOrderKey(b)];
-        const has = (r) => typeof r === 'number';
-        if (has(ra) && has(rb) && ra !== rb) return ra - rb;
-        if (has(ra) !== has(rb)) return has(ra) ? -1 : 1;
-        return a.start.localeCompare(b.start) || b.end.localeCompare(a.end) || a.title.localeCompare(b.title);
-    }
-
-    /*
-     * While a bar is dragged to another line, the bars are put in the order
-     * they would have: the bars as they were when the drag began, by line,
-     * with the dragged one before the first bar on the line it is over.
-     * The lines are then packed as always, so a bar with room higher up
-     * still goes there.
-     */
-    function allDayOrderWith(reorder) {
-        const rest = reorder.base.filter(b => b.id !== reorder.id);
-        let at = rest.findIndex(b => b.lane >= reorder.lane);
-        if (at === -1) at = rest.length;
-        const moved = reorder.base.find(b => b.id === reorder.id);
-        if (moved) rest.splice(at, 0, moved);
-        return rest;
-    }
-
-    function applyAllDayReorder(entries) {
-        if (!weekAllDayReorder) return;
-        const order = allDayOrderWith(weekAllDayReorder);
-        const place = new Map(order.map((b, i) => [b.id, i]));
-        const at = (e) => (place.has(e.id) ? place.get(e.id) : Infinity);
-        entries.sort((a, b) => (at(a) - at(b)) || compareAllDayEntries(a, b));
-    }
-
-    /**
-     * Follows a bar up and down the All-day band. `update(y)` says the line
-     * under y (unzoomed; null when the pointer is out of the band), and
-     * whether that changed the order shown; `keep()` saves the order.
-     */
-    function allDayLaneDrag(bar, entry) {
-        const drawn = weekAllDayDrawn.find(b => b.id === entry.id);
-        if (!drawn) return null;
-        const base = weekAllDayDrawn.slice()
-            .sort((a, b) => a.lane - b.lane || a.start.localeCompare(b.start));
-        const count = weekAllDayLaneCount;
-        const step = WEEK_ALLDAY_LANE + WEEK_ALLDAY_GAP;
-        const firstTop = rectOf(bar).top - drawn.lane * step;
-        let lane = drawn.lane;
-        return {
-            update(y) {
-                let next = drawn.lane;
-                if (y != null && y >= firstTop - step && y < firstTop + count * step + WEEK_ALLDAY_GAP) {
-                    next = Math.max(0, Math.min(count - 1, Math.floor((y - firstTop + WEEK_ALLDAY_GAP / 2) / step)));
-                }
-                if (next === lane && weekAllDayReorder) return false;
-                lane = next;
-                weekAllDayReorder = next === drawn.lane ? null : { id: entry.id, lane: next, base };
-                return true;
-            },
-            keep() {
-                if (lane === drawn.lane) return;
-                const order = allDayOrder();
-                allDayOrderWith({ id: entry.id, lane, base }).forEach((b, i) => { order[b.key] = i; });
-                try {
-                    localStorage.setItem(WEEK_ALLDAY_ORDER_KEY, JSON.stringify(order));
-                } catch {
-                    /* private mode */
-                }
-            },
-        };
-    }
-
-    /*
-     * A bar that cannot be moved to other days (a calendar the reader
-     * cannot change, or not on Google) can still be dragged up or down to
-     * another line.
-     */
-    function allDayBarReorder(bar, entry) {
-        bar.classList.add('plan-week-allday-bar--reorderable');
-        bar.addEventListener('pointerdown', (event) => {
-            if (event.button !== 0) return;
-            if (event.target.closest('.plan-week-allday-end')) return;
-            const startY = pointerY(event);
-            const laneDrag = allDayLaneDrag(bar, entry);
-            if (!laneDrag) return;
-            let dragging = false;
-            const onMove = (e) => {
-                if (!dragging) {
-                    if (Math.abs(pointerY(e) - startY) < GOAL_DRAG_THRESHOLD_PX) return;
-                    dragging = true;
-                    isWeekGoalDragInProgress = true;
-                    closeEventCard();
-                }
-                e.preventDefault();
-                if (laneDrag.update(pointerY(e))) drawWeekAllDay();
-            };
-            const finish = (keep) => {
-                document.removeEventListener('pointermove', onMove);
-                document.removeEventListener('pointerup', onUp);
-                document.removeEventListener('pointercancel', onCancel);
-                if (keep) laneDrag.keep();
-                weekAllDayReorder = null;
-                isWeekGoalDragInProgress = false;
-                // Not after a press with no drag (see allDayBarMove).
-                if (dragging) drawWeekAllDay();
-            };
-            const onCancel = () => finish(false);
-            const onUp = (upEvent) => {
-                const dragged = dragging;
-                finish(dragged);
-                if (!dragged) return;
-                upEvent.preventDefault();
-                // The click that ends a drag is not a click on the event.
-                const swallow = (clickEvent) => {
-                    clickEvent.stopPropagation();
-                    clickEvent.preventDefault();
-                };
-                window.addEventListener('click', swallow, { capture: true, once: true });
-                setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-            };
-            document.addEventListener('pointermove', onMove);
-            document.addEventListener('pointerup', onUp);
-            document.addEventListener('pointercancel', onCancel);
-        });
-    }
-
-    function allDayBarEnds(bar, entry, grid, sides) {
-        const item = entry.item;
-        if (!moveEvent || !item) return;
-        const uid = String(item.calendarEventUid || '');
-        if (item.calendarKind !== 'google' || !uid || uid.startsWith('temp-')) return;
-        if (!canModifyCalendarNote(item)) return;
-        const dayAt = (clientX) => {
-            let best = null;
-            let bestGap = Infinity;
-            container.querySelectorAll('.plan-week-day-column').forEach((col) => {
-                const rect = rectOf(col);
-                const gap = clientX < rect.left ? rect.left - clientX : clientX > rect.right ? clientX - rect.right : 0;
-                if (gap < bestGap) {
-                    bestGap = gap;
-                    best = col;
-                }
-            });
-            return best ? best.dataset.dateKey : null;
-        };
-        for (const side of ['start', 'end']) {
-            if (!sides[side]) continue;
-            const handle = document.createElement('span');
-            handle.className = `plan-week-allday-end plan-week-allday-end--${side}`;
-            handle.addEventListener('mousedown', (event) => event.stopPropagation());
-            handle.addEventListener('pointerdown', (event) => {
-                if (event.button !== 0) return;
-                event.stopPropagation();
-                event.preventDefault();
-                let start = entry.start;
-                let end = entry.end;
-                let moved = false;
-                // The days are kept apart from the bar (weekAllDayResize)
-                // and the band is drawn from them: the calendar can draw
-                // the band again in the middle of a drag, and a bar that
-                // was moved by hand was then a bar no longer on the page.
-                weekAllDayResize = { id: entry.id, start, end };
-                drawWeekAllDay();
-                const onMove = (e) => {
-                    const key = dayAt(pointerX(e));
-                    if (!key) return;
-                    const nextStart = side === 'start' ? (key > entry.end ? entry.end : key) : entry.start;
-                    const nextEnd = side === 'end' ? (key < entry.start ? entry.start : key) : entry.end;
-                    if (nextStart === start && nextEnd === end) return;
-                    moved = true;
-                    start = nextStart;
-                    end = nextEnd;
-                    weekAllDayResize = { id: entry.id, start, end };
-                    drawWeekAllDay();
-                };
-                const done = () => {
-                    document.removeEventListener('pointermove', onMove);
-                    document.removeEventListener('pointerup', onUp);
-                    document.removeEventListener('pointercancel', onCancel);
-                    weekAllDayResize = null;
-                };
-                const onCancel = () => {
-                    done();
-                    drawWeekAllDay();
-                };
-                const onUp = () => {
-                    done();
-                    if (!moved || (start === entry.start && end === entry.end)) {
-                        drawWeekAllDay();
-                        return;
-                    }
-                    // The click that ends a drag is not a click on the event.
-                    const swallow = (clickEvent) => {
-                        clickEvent.stopPropagation();
-                        clickEvent.preventDefault();
-                    };
-                    window.addEventListener('click', swallow, { capture: true, once: true });
-                    setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-                    Promise.resolve(moveEvent(buildOpenedEventPayload(item), {
-                        dateKey: start,
-                        endDateKey: end,
-                        startMinutes: 0,
-                        endMinutes: 0,
-                        isAllDay: true,
-                    })).catch((err) => console.error('[Plan] Could not change the days of the event:', err));
-                    // The host draws the event on its new days at once. If
-                    // it asks about the guests first, the bar is on its old
-                    // days until the answer.
-                    drawWeekAllDay();
-                };
-                document.addEventListener('pointermove', onMove);
-                document.addEventListener('pointerup', onUp);
-                document.addEventListener('pointercancel', onCancel);
-            });
-            bar.appendChild(handle);
-        }
-    }
-
-    function drawWeekAllDay() {
-        if (!container || calendarViewMode !== 'week') return;
-        const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
-        if (!grid) return;
-        grid.querySelectorAll(':scope > .plan-week-allday-layer').forEach(el => el.remove());
-        const { from: drawnFrom, to: drawnTo } = weekDrawnKeys();
-        const entries = weekAllDayEntries
-            // One with an end being dragged is drawn on the days of the drag.
-            .map(e => (weekAllDayResize && e.id === weekAllDayResize.id
-                ? { ...e, start: weekAllDayResize.start, end: weekAllDayResize.end, real: e }
-                : e))
-            .filter(e => e.start <= drawnTo && e.end >= drawnFrom)
-            .sort(compareAllDayEntries);
-        applyAllDayReorder(entries);
-        // A new all-day event being made is a bar here too, after the
-        // others, so it shows where it will be once it is made.
-        const draft = weekAllDayDraftEntry();
-        weekAllDayDraftDrawn = Boolean(draft);
-        if (draft && draft.start <= drawnTo && draft.end >= drawnFrom) entries.push(draft);
-        const { lanes, count } = packWeekLanes(entries);
-        weekAllDayDrawn = entries
-            .filter(e => !e.isDraft && !e.isDrop && lanes.has(e.id))
-            .map(e => ({ id: e.id, key: allDayOrderKey(e), start: e.start, lane: lanes.get(e.id) }));
-        weekAllDayLaneCount = count;
-        const strip = count ? `${count * (WEEK_ALLDAY_LANE + WEEK_ALLDAY_GAP) + WEEK_ALLDAY_GAP}px` : '0px';
-        grid.querySelectorAll('.plan-week-events-space').forEach(el => {
-            el.style.height = strip;
-            el.classList.toggle('is-empty', !count);
-        });
-        weekAllDayStripShown = strip;
-        if (!count) return;
-        const { from, to } = weekVisibleKeys();
-        const columnFor = key => grid.querySelector(`.plan-week-day-column[data-date-key="${key}"]`);
-        const weekFirst = columnFor(from);
-        const weekLast = columnFor(to);
-        grid.style.setProperty('--week-step', `${weekColumnStep()}px`);
-        const tops = weekStickyTops(grid);
-        const layer = document.createElement('div');
-        layer.className = 'plan-week-allday-layer';
-        // For the names to follow a sideways scroll (keepWeekBarWords).
-        const seenCard = weekFirst && (weekFirst.querySelector('.plan-week-day-card') || weekFirst);
-        const sticky = { left: seenCard ? offsetIn(seenCard, grid).left : 0, right: 0, bars: [] };
-        layer.weekSticky = sticky;
-        entries.forEach(entry => {
-            if (!lanes.has(entry.id)) return;
-            const lane = lanes.get(entry.id);
-            const startKey = entry.start < drawnFrom ? drawnFrom : entry.start;
-            const endKey = entry.end > drawnTo ? drawnTo : entry.end;
-            const first = columnFor(startKey);
-            const last = columnFor(endKey);
-            const space = first && first.querySelector('.plan-week-events-space');
-            if (!first || !last || !space) return;
-            // From the left of the first day's card to the right of the last's.
-            const firstCard = first.querySelector('.plan-week-day-card') || first;
-            const lastCard = last.querySelector('.plan-week-day-card') || last;
-            const left = offsetIn(firstCard, grid).left + 3;
-            const right = offsetIn(lastCard, grid).left + lastCard.offsetWidth - 3;
-            const top = tops.events + WEEK_ALLDAY_GAP + lane * (WEEK_ALLDAY_LANE + WEEK_ALLDAY_GAP);
-            const bar = document.createElement('div');
-            bar.className = 'plan-week-allday-bar calendar-event' +
-                (entry.isDraft ? ' plan-week-allday-bar--draft' : '') +
-                (entry.isDrop ? ' plan-week-allday-bar--drop' : '') +
-                (entry.real ? ' is-resizing' : '') +
-                (entry.start < drawnFrom ? ' continues-before' : '') + (entry.end > drawnTo ? ' continues-after' : '');
-            if (entry.isDraft) bar.style.setProperty('--draft-color', entry.color);
-            else tintWithCalendar(bar, entry.item);
-            bar.style.left = `${left}px`;
-            bar.style.width = `${right - left}px`;
-            bar.style.top = `${top}px`;
-            bar.style.height = `${WEEK_ALLDAY_LANE}px`;
-            // Its name stays in the week, as a Roadmap bar's does.
-            let padLeft = 0;
-            if (entry.start < from && entry.end >= from && weekFirst) {
-                padLeft = sticky.left - left;
-                bar.style.paddingLeft = `${padLeft + 8}px`;
-            }
-            if (entry.start !== entry.end) {
-                bar.title = `${entry.title}\n${shortDay(entry.start)} – ${shortDay(entry.end)}`;
-            } else {
-                bar.title = entry.title;
-            }
-            const name = document.createElement('span');
-            name.className = 'plan-week-allday-name';
-            name.textContent = entry.title;
-            bar.appendChild(name);
-            if (weekFirst) sticky.bars.push({ name, left, width: right - left, padLeft });
-            if (!entry.isDraft) {
-                openableEvent(bar, entry.item);
-                if (!allDayBarMove(bar, entry.real || entry)) allDayBarReorder(bar, entry);
-                allDayBarEnds(bar, entry.real || entry, grid, {
-                    start: entry.start >= drawnFrom,
-                    end: entry.end <= drawnTo,
-                });
-            }
-            layer.appendChild(bar);
-        });
-        // The row's new height, not its height now: it eases in. The layer
-        // sticks at the top of the grid as the rows do (plan.css).
-        layer.style.height = `${tops.events + parseFloat(strip)}px`;
-        grid.appendChild(layer);
-        applyWeekShift();
-        updateWeekHeadCover();
-    }
-
-
     function drawWeekRoadmap() {
         if (!container || calendarViewMode !== 'week') return;
         const grid = container.querySelector('.plan-calendar-grid.plan-week-grid');
         if (!grid) return;
-        grid.querySelectorAll(':scope > .plan-week-roadmap-layer').forEach(el => el.remove());
+        grid.querySelectorAll('.plan-week-roadmap-layer').forEach(el => el.remove());
         // A bar that was moved can now meet another one, or no longer meet it.
         weekRoadmapEntries.sort((a, b) => a.start.localeCompare(b.start) || b.end.localeCompare(a.end));
         packWeekRoadmapLanes();
@@ -9438,16 +5720,8 @@ const PlanModule = (function () {
         // The layer moves with the days when they scroll sideways (see the
         // carousel rules in plan.css): one day's width, then the scroll.
         grid.style.setProperty('--week-step', `${weekColumnStep()}px`);
-        const tops = weekStickyTops(grid);
         const layer = document.createElement('div');
         layer.className = 'plan-week-roadmap-layer';
-        // For the words to follow a sideways scroll (keepWeekBarWords).
-        const sticky = {
-            left: weekFirst ? weekFirst.offsetLeft : 0,
-            right: weekLast ? weekLast.offsetLeft + weekLast.offsetWidth : 0,
-            bars: [],
-        };
-        layer.weekSticky = sticky;
         const data = roadmapData();
         const labels = new Map(((data && data.categories) || []).map(c => [c.id, c.label]));
         weekRoadmapEntries.forEach(item => {
@@ -9473,11 +5747,9 @@ const PlanModule = (function () {
             // Across Monday: begun before the week. Across Sunday: goes on after it.
             const acrossMonday = item.start < from && item.end >= from;
             const acrossSunday = item.end > to && item.start <= to;
-            const padLeft = acrossMonday && weekFirst ? sticky.left - left : 0;
-            const padRight = acrossSunday && weekLast ? right - sticky.right : 0;
-            if (acrossMonday && weekFirst) bar.style.paddingLeft = `${padLeft + 10}px`;
-            if (acrossSunday && weekLast) bar.style.paddingRight = `${padRight + 10}px`;
-            bar.style.top = `${tops.roadmap + WEEK_ROADMAP_GAP + lane * (WEEK_ROADMAP_LANE + WEEK_ROADMAP_GAP)}px`;
+            if (acrossMonday && weekFirst) bar.style.paddingLeft = `${weekFirst.offsetLeft - left + 10}px`;
+            if (acrossSunday && weekLast) bar.style.paddingRight = `${right - weekLast.offsetLeft - weekLast.offsetWidth + 10}px`;
+            bar.style.top = `${first.offsetTop + space.offsetTop + WEEK_ROADMAP_GAP + lane * (WEEK_ROADMAP_LANE + WEEK_ROADMAP_GAP)}px`;
             bar.style.height = `${WEEK_ROADMAP_LANE}px`;
             const category = labels.get(item.category);
             bar.title = `${item.title}${category ? ` · ${category}` : ''}\n${item.start} – ${item.end}`;
@@ -9492,27 +5764,19 @@ const PlanModule = (function () {
             name.className = 'plan-week-roadmap-name';
             name.textContent = `${begunBefore ? '‹ ' : ''}${item.title}`;
             bar.appendChild(name);
-            let until = null;
             if (goesOn) {
-                until = document.createElement('span');
+                const until = document.createElement('span');
                 until.className = 'plan-week-roadmap-until';
                 until.textContent = `${currentLanguage === 'da' ? 'til' : 'until'} ${shortDay(item.end)} ›`;
                 bar.appendChild(until);
-            }
-            if (weekFirst && weekLast) {
-                sticky.bars.push({ name, until, left, width: right - left, padLeft, padRight });
             }
             // Taken anywhere, it moves along the days, the length kept.
             if (changeRoadmapItem) makeRoadmapBandMovable(bar, item, { start: false, end: false });
             layer.appendChild(bar);
         });
-        // Only as tall as the Roadmap's row: the layer sticks at the top
-        // of the grid as the rows do (plan.css), and the hours scroll under.
-        layer.style.height = `${tops.roadmap + parseFloat(strip)}px`;
         grid.appendChild(layer);
         // Where the days have slid to.
         applyWeekShift();
-        updateWeekHeadCover();
     }
 
     /*
@@ -9714,77 +5978,12 @@ const PlanModule = (function () {
         return `${day(startKey, { day: 'numeric', month: 'short' })} – ${day(endKey, { day: 'numeric', month: 'short' })}`;
     }
 
-    function buildOpenedEventPayload(rawItem) {
-        const item = rawItem && rawItem.sourceLine ? rawItem.sourceLine : rawItem;
-        const isLine = item.startDate != null;
-        const startDate = isLine ? item.startDate : item.dateKey;
-        const endDate = isLine ? (item.endDate || item.startDate) : (item.endDateKey || item.dateKey);
-        return {
-            itemId: item.id || '',
-            eventId: item.calendarEventUid || '',
-            calendarSourceId: item.calendarSourceId || item.calendarId || null,
-            calendarKind: item.calendarKind === 'google' ? 'google' : 'ics',
-            accountEmail: item.accountEmail || null,
-            providerCalendarId: item.providerCalendarId || null,
-            calendarName: item.calendarName || '',
-            color: item.fontColor || item.color || '#4a90e2',
-            title: item.text || item.label || '',
-            isAllDay: isLine ? true : Boolean(item.isAllDay || item.startMinutes == null),
-            startDate: startDate || formatDateKey(new Date()),
-            endDate: endDate || startDate || formatDateKey(new Date()),
-            startMinutes: !isLine && typeof item.startMinutes === 'number' ? item.startMinutes : null,
-            endMinutes: !isLine && typeof item.endMinutes === 'number' ? item.endMinutes : null,
-            rawStart: item.rawStart || null,
-            rawEnd: item.rawEnd || null,
-            location: item.location || '',
-            description: eventDescriptionText(item.details),
-            rawDescription: typeof item.rawDescription === 'string' ? item.rawDescription : eventDescriptionText(item.details),
-            attendees: Array.isArray(item.attendees) ? item.attendees : [],
-            htmlLink: item.htmlLink || null,
-            recurringEventId: item.recurringEventId || null,
-            organizer: item.organizer || null,
-            guestsCanModify: Boolean(item.guestsCanModify),
-            monthsMark: item.monthsMark === true,
-            isFree: item.isFree === true,
-            isPrivate: item.isPrivate === true,
-            alerts: Array.isArray(item.alerts) ? item.alerts : undefined,
-        };
-    }
-
-    function clearSelectedCalendarEvent() {
-        if (!selectedCalendarEvent) return;
-        selectedCalendarEvent.el?.classList.remove('plan-calendar-event--selected');
-        selectedCalendarEvent = null;
-    }
-
-    function selectCalendarEvent(item, el) {
-        if (selectedElements.length > 0) deselectElement();
-        clearSelectedCalendarEvent();
-        closeEventCard();
-        closeRoadmapCard();
-        closeDeadlineCard();
-        closeDayMenu();
-        window.dispatchEvent(new CustomEvent(PLAN_CARD_OPEN_EVENT));
-        el.classList.add('plan-calendar-event--selected');
-        selectedCalendarEvent = { item, el };
-    }
-
     function openEventCard(item, anchorEl) {
         closeEventCard();
         closeRoadmapCard();
         closeDeadlineCard();
         closeDayMenu();
         window.dispatchEvent(new CustomEvent(PLAN_CARD_OPEN_EVENT));
-
-        if (openEvent) {
-            const r = anchorEl && anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : null;
-            const anchor = r
-                ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
-                : { left: 200, top: 120, right: 320, bottom: 144 };
-            openEvent(buildOpenedEventPayload(item), anchor);
-            return;
-        }
-
         const da = currentLanguage === 'da';
         const make = (tag, className, text) => {
             const el = document.createElement(tag);
@@ -9849,176 +6048,13 @@ const PlanModule = (function () {
         card.focus({ preventScroll: true });
     }
 
-    /** A calendar event: single-click selects it, double-click opens its card. */
+    /** A calendar event that opens its card when clicked. */
     function openableEvent(el, item) {
         el.addEventListener('mousedown', (event) => event.stopPropagation());
         el.addEventListener('click', (event) => {
             event.stopPropagation();
-            selectCalendarEvent(item, el);
-        });
-        el.addEventListener('dblclick', (event) => {
-            event.stopPropagation();
-            selectCalendarEvent(item, el);
             openEventCard(item, el);
         });
-        el.addEventListener('contextmenu', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            selectCalendarEvent(item, el);
-            openEventMenu(item, el, pointerX(event), pointerY(event));
-        });
-    }
-
-    /*
-     * The menu of a calendar event, from a right click, as in Apple's
-     * Calendar: what can be done to it here. Only what the board already
-     * does elsewhere: open it (as a double-click), copy its words, make a
-     * to-do of it (as a drop on a Due row), and delete it (as the Delete key).
-     */
-    function openEventMenu(item, el, x, y) {
-        const da = currentLanguage === 'da';
-        const icon = (paths) => `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
-        const payload = () => buildOpenedEventPayload(item);
-        const items = [{
-            label: da ? 'Vis info' : 'Get Info',
-            icon: icon('<circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/>'),
-            run: () => openEventCard(item, el.isConnected ? el : null),
-        }, {
-            label: da ? 'Kopiér' : 'Copy',
-            icon: icon('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/>'),
-            run: () => takeCopyOfEvent(item),
-        }];
-        if (copyEvent) {
-            items.push({
-                label: da ? 'Dupliker' : 'Duplicate',
-                icon: icon('<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 16V5a1 1 0 0 1 1-1h11"/><path d="M14.5 11.5v6"/><path d="M11.5 14.5h6"/>'),
-                run: () => copyEvent(payload(), null),
-            });
-        }
-        const oneDay = item.startDate == null && (!item.endDateKey || item.endDateKey === item.dateKey);
-        const google = item.calendarKind === 'google' && item.calendarEventUid &&
-            !String(item.calendarEventUid).startsWith('temp-');
-        if (google && oneDay && canNoteBeTask(item)) {
-            items.push({
-                label: da ? 'Lav til opgave' : 'Convert to to-do',
-                icon: icon('<circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>'),
-                run: () => {
-                    Promise.resolve(eventToTask(payload(), item.dateKey))
-                        .catch((err) => console.error('[Plan] Could not make the to-do:', err));
-                },
-            });
-        }
-        // The reader's own mark: a guest may set it too. One that only the
-        // description marks is changed in the card, where the words are.
-        const base = item.sourceLine || item;
-        const descriptionMarked = base.monthsMark !== true && eventShowsInMonths(base);
-        if (markEvent && google && !descriptionMarked) {
-            const shown = base.monthsMark === true;
-            items.push({
-                label: shown
-                    ? (da ? 'Fjern fra månedsvisningen' : 'Hide from Months view')
-                    : (da ? 'Vis i månedsvisningen' : 'Show in Months view'),
-                icon: icon('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M8 3v4"/><path d="M16 3v4"/>'),
-                run: () => {
-                    setEventMonthsMark(item, !shown)
-                        .catch((err) => console.error('[Plan] Could not change Show in Months view:', err));
-                },
-            });
-        }
-        if (deleteEvent && google && canModifyCalendarNote(item)) {
-            items.push({
-                label: da ? 'Slet' : 'Delete',
-                icon: icon('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>'),
-                run: () => {
-                    const p = payload();
-                    clearSelectedCalendarEvent();
-                    deleteEvent(p);
-                },
-            });
-        }
-        openDayMenu(x, y, items);
-    }
-
-    /** Copy: the event for Paste here, and its words for other apps. */
-    function takeCopyOfEvent(item) {
-        copiedEvent = buildOpenedEventPayload(item);
-        copyEventText(copiedEvent);
-    }
-
-    /** The line of a day's menu that puts the copied event on that day. */
-    function pasteItem(to) {
-        return {
-            label: tx('Paste event', 'Indsæt begivenhed'),
-            icon: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="M9 11h6"/><path d="M9 15h4"/></svg>',
-            run: () => copyEvent(copiedEvent, to),
-        };
-    }
-
-    function noteLastPointer(event) {
-        lastPointer = { clientX: event.clientX, clientY: event.clientY };
-    }
-
-    /** Where Cmd+V puts the event: at the pointer, or else on the day a new event gets. */
-    function pasteTarget() {
-        const inMonths = calendarViewMode !== 'week';
-        const under = lastPointer ? document.elementsFromPoint(lastPointer.clientX, lastPointer.clientY) : [];
-        const day = under.map((el) => el.closest && el.closest('.plan-week-day-column, .plan-day-row')).find(Boolean);
-        if (!day || !container.contains(day)) return { dateKey: dayForNewItem(), startMinutes: null, inMonths };
-        const time = inMonths ? null : findWeekTimeDropTarget(pointerX(lastPointer), pointerY(lastPointer));
-        return { dateKey: day.dataset.dateKey, startMinutes: time ? time.minutes : null, inMonths };
-    }
-
-    /**
-     * Cmd+C and Cmd+D on the event that is selected, and Cmd+V. True when the
-     * key was for the calendar: not in a text box, not with words selected,
-     * and not under an open form.
-     */
-    function onCopyKey(e) {
-        if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || !copyEvent) return false;
-        const key = e.key.toLowerCase();
-        if (!'cdv'.includes(key) || keyIsForTextBox(e)) return false;
-        if (!container || container.getClientRects().length === 0) return false;
-        if (document.querySelector('.calendar-event-popover, [role="dialog"][aria-modal="true"]')) return false;
-        if (key === 'v') {
-            if (!copiedEvent) return false;
-            copyEvent(copiedEvent, pasteTarget());
-            return true;
-        }
-        if (!selectedCalendarEvent || String(window.getSelection() || '')) return false;
-        if (key === 'c') takeCopyOfEvent(selectedCalendarEvent.item);
-        else copyEvent(buildOpenedEventPayload(selectedCalendarEvent.item), null);
-        return true;
-    }
-
-    /** The event as words: its name, its day and hours, and its place. */
-    function copyEventText(event) {
-        const day = (key) => parseDateKey(key).toLocaleDateString(
-            currentLanguage === 'da' ? 'da-DK' : undefined,
-            { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' },
-        );
-        const hm = formatClock;
-        let when = day(event.startDate);
-        if (event.endDate && event.endDate !== event.startDate) when += ` – ${day(event.endDate)}`;
-        if (!event.isAllDay && event.startMinutes != null) {
-            when += ` ${hm(event.startMinutes)}`;
-            if (event.endMinutes != null) when += `–${hm(event.endMinutes)}`;
-        }
-        const text = [event.title, when, event.location].filter(Boolean).join('\n');
-        const fallback = () => {
-            const box = document.createElement('textarea');
-            box.value = text;
-            box.style.position = 'fixed';
-            box.style.opacity = '0';
-            document.body.appendChild(box);
-            box.select();
-            try { document.execCommand('copy'); } catch { /* nothing to do */ }
-            box.remove();
-        };
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).catch(fallback);
-        } else {
-            fallback();
-        }
     }
 
     function roadmapDaysText(start, end) {
@@ -10246,26 +6282,8 @@ const PlanModule = (function () {
         return Array.from(menu.querySelectorAll('button:not([disabled])'));
     }
 
-    // The + menu's two choices (lucide calendar-plus and list-checks).
-    const ADD_MENU_ICONS = {
-        event: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v4"/><path d="M16 2v4"/><path d="M21 13V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8"/><path d="M3 10h18"/><path d="M16 19h6"/><path d="M19 16v6"/></svg>',
-        task: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>',
-    };
-
-    // The pills' icons, as Apple's Calendar has them in its bar (lucide
-    // calendar and list-checks). Their lists open under them, at the right.
-    const TOOLBAR_PILL_ICONS = {
-        calendars: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>',
-        lists: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>',
-    };
-
-    /**
-     * Make a pill, put it at the end of `parent`, and open its list again if
-     * it was open. A pill with an icon (TOOLBAR_PILL_ICONS) shows the icon
-     * alone, with a dot when it hides something (`filtered`); its words are
-     * its tooltip.
-     */
-    function toolbarPill(parent, { key, label, title, dots, avatars, shown, total, fill, filtered, onPress, pressed }) {
+    /** Make a pill, put it at the end of `parent`, and open its list again if it was open. */
+    function toolbarPill(parent, { key, label, title, dots, avatars, shown, total, fill }) {
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = `plan-toolbar-pill plan-toolbar-pill--${key}`;
@@ -10273,56 +6291,32 @@ const PlanModule = (function () {
         pill.setAttribute('aria-haspopup', 'dialog');
         pill.setAttribute('aria-expanded', 'false');
         pill.setAttribute('aria-label', `${label}: ${shown} of ${total} shown`);
-        const icon = TOOLBAR_PILL_ICONS[key];
-        if (icon) {
-            pill.classList.add('plan-toolbar-pill--icon');
-            pill.classList.toggle('is-filtered', filtered !== undefined ? filtered : shown < total);
-            pill.title = label;
-            pill.innerHTML = icon;
-            const name = document.createElement('span');
-            name.className = 'plan-toolbar-pill-label';
-            name.textContent = label;
-            pill.appendChild(name);
-        } else {
 
-            const stack = document.createElement('span');
-            stack.className = 'plan-toolbar-pill-dots';
-            if (avatars) {
-                // People: their faces or letters, overlapping, as on a goal.
-                stack.classList.add('plan-toolbar-pill-avatars');
-                avatars.slice(0, 3).forEach(el => stack.appendChild(el));
-            } else {
-                dots.slice(0, 5).forEach(dot => {
-                    const el = document.createElement('span');
-                    el.className = 'plan-toolbar-pill-dot' + (dot.off ? ' is-off' : '');
-                    el.style.setProperty('--dot', dot.colour);
-                    stack.appendChild(el);
-                });
-            }
-            const name = document.createElement('span');
-            name.className = 'plan-toolbar-pill-label';
-            name.textContent = label;
-            const count = document.createElement('span');
-            count.className = 'plan-toolbar-pill-count';
-            count.textContent = `${shown}/${total}`;
-            pill.append(stack, name, count);
+        const stack = document.createElement('span');
+        stack.className = 'plan-toolbar-pill-dots';
+        if (avatars) {
+            // People: their faces or letters, overlapping, as on a goal.
+            stack.classList.add('plan-toolbar-pill-avatars');
+            avatars.slice(0, 3).forEach(el => stack.appendChild(el));
+        } else {
+            dots.slice(0, 5).forEach(dot => {
+                const el = document.createElement('span');
+                el.className = 'plan-toolbar-pill-dot' + (dot.off ? ' is-off' : '');
+                el.style.setProperty('--dot', dot.colour);
+                stack.appendChild(el);
+            });
         }
+        const name = document.createElement('span');
+        name.className = 'plan-toolbar-pill-label';
+        name.textContent = label;
+        const count = document.createElement('span');
+        count.className = 'plan-toolbar-pill-count';
+        count.textContent = `${shown}/${total}`;
+        pill.append(stack, name, count);
 
         // A press here is not a press on the calendar.
         ['pointerdown', 'mousedown', 'dblclick'].forEach(type =>
             pill.addEventListener(type, e => e.stopPropagation()));
-        // A pill that opens something of its own (the Calendars sidebar)
-        // rather than a list under it.
-        if (onPress) {
-            pill.setAttribute('aria-expanded', String(Boolean(pressed)));
-            pill.classList.toggle('is-pressed', Boolean(pressed));
-            pill.addEventListener('click', e => {
-                e.stopPropagation();
-                onPress();
-            });
-            parent.appendChild(pill);
-            return pill;
-        }
         pill.addEventListener('click', e => {
             e.stopPropagation();
             if (toolbarMenu && toolbarMenu.key === key) {
@@ -10358,8 +6352,7 @@ const PlanModule = (function () {
         const menu = document.createElement('div');
         menu.className = `plan-toolbar-menu plan-toolbar-menu--${key}`;
         menu.setAttribute('role', 'dialog');
-        const label = pill.querySelector('.plan-toolbar-pill-label');
-        menu.setAttribute('aria-label', label ? label.textContent : (pill.getAttribute('aria-label') || ''));
+        menu.setAttribute('aria-label', pill.querySelector('.plan-toolbar-pill-label').textContent);
         fill(menu);
         // On the calendar, not in the toolbar: a narrow toolbar would cut it
         // off. Under the pill, its right edge with the pill's, kept inside
@@ -10370,9 +6363,7 @@ const PlanModule = (function () {
         const at = rectOf(pill);
         const edges = rectOf(container);
         const width = rectOf(menu).width;
-        let left = pill.dataset.menuAlign === 'left'
-            ? Math.min(at.left, edges.right - 8 - width)
-            : Math.min(at.right - width, edges.right - 8 - width);
+        let left = Math.min(at.right - width, edges.right - 8 - width);
         left = Math.max(left, edges.left + 8);
         menu.style.left = `${left - from.left + parent.scrollLeft}px`;
         menu.style.top = `${at.bottom + 6 - from.top + parent.scrollTop}px`;
@@ -10460,7 +6451,7 @@ const PlanModule = (function () {
         swatch.type = 'button';
         swatch.className = 'plan-toolbar-menu-swatch';
         swatch.style.setProperty('--dot', colour);
-        swatch.title = tx('Change the colour', 'Skift farven');
+        swatch.title = 'Change the colour';
         swatch.setAttribute('aria-label', `Change the colour of ${name}`);
         swatch.setAttribute('aria-expanded', String(toolbarColourFor === colourKey));
         swatch.addEventListener('click', e => {
@@ -10529,24 +6520,10 @@ const PlanModule = (function () {
      * Sunset, Lavender. Keep in step with PLAN_CALENDAR_COLOR_PRESETS in
      * redd-plan/lib/canvasBackground.ts.
      */
-    // The colours a calendar can be given: first the blue the events had
-    // from the start, which the pale ones do not replace, then the eight
-    // of the Blocker app and of the To-Do's lists (LIST_COLOUR_PRESETS),
-    // with their names. Any other colour is the calendar's "custom" one
-    // (calendarColourRow).
-    const CALENDAR_COLOURS = [
-        ['#4a90e2', 'Blue'],
-        ['#B8D1DE', 'Sky'], ['#B3D2C8', 'Seafoam'], ['#BCD9B6', 'Fern'], ['#EBDCB6', 'Linen'],
-        ['#EECAAD', 'Peach'], ['#E7B3A8', 'Terracotta'], ['#E1BAC3', 'Rose'], ['#C8B9D6', 'Lilac'],
-    ];
-    const CALENDAR_PALETTE = CALENDAR_COLOURS.map(([hex]) => hex);
-    // What the custom colour starts from.
-    const CALENDAR_CUSTOM_START = '#4a90e2';
-    // The Roadmap's categories keep the deeper colours they had.
-    const ROADMAP_PALETTE = ['#7da9c8', '#8eb5b0', '#8cb89c', '#d4ba6a', '#d4a5a8', '#d99a6c', '#d4605a', '#a896c0'];
+    const CALENDAR_PALETTE = ['#7da9c8', '#8eb5b0', '#8cb89c', '#d4ba6a', '#d4a5a8', '#d99a6c', '#d4605a', '#a896c0'];
 
     // The colours of the Roadmap's categories, as plan.css draws the bands.
-    const ROADMAP_COLOURS = { tool: '#0d9488', research: '#3b82f6', grant: '#d97706', profile: '#8b5cf6' };
+    const ROADMAP_COLOURS = { tool: '#0d9488', research: '#3b82f6', grant: '#d97706' };
 
     /*
      * A category can be given another colour, from the Roadmap list in the
@@ -10591,7 +6568,7 @@ const PlanModule = (function () {
         el.classList.add('has-own-colour');
     }
 
-    /** A day's note of the tasks the Lists pill hides there; it opens the pill. */
+    /** A day's note of the tasks the People pill hides there; it opens the pill. */
     function createHiddenTasksNote(count) {
         const da = currentLanguage === 'da';
         const note = document.createElement('button');
@@ -10599,24 +6576,23 @@ const PlanModule = (function () {
         note.className = 'plan-week-hidden-tasks';
         note.textContent = da ? `${count} skjult` : `${count} hidden`;
         note.title = da
-            ? 'Opgaver som Lister skjuler her.'
-            : 'Tasks that Lists hides here.';
+            ? 'Opgaver som Personer eller Lister skjuler her.'
+            : 'Tasks that People or Lists hide here.';
         ['pointerdown', 'mousedown', 'dblclick'].forEach(type =>
             note.addEventListener(type, e => e.stopPropagation()));
         note.addEventListener('click', e => {
             e.stopPropagation();
-            const key = 'lists';
+            // The pill that hides something: Lists when it does, else People.
+            const key = readHiddenLists().length ? 'lists' : 'people';
             const pill = container.querySelector(`.plan-toolbar-pill--${key}`);
             if (pill && !(toolbarMenu && toolbarMenu.key === key)) pill.click();
         });
         return note;
     }
 
-    /** The tasks in view: the week shown, or what the months show (the
-        tasks ticked "Show on the Calendar" and not done). The counts on the
-        People and Lists pills are these, so a count is what can be seen. */
+    /** The tasks in view: the week shown, or all in the months. */
     function tasksInView() {
-        if (calendarViewMode !== 'week') return calendarTasks.filter(task => task.shown && !task.completed);
+        if (calendarViewMode !== 'week') return calendarTasks;
         const first = formatDateKey(weekStartDate);
         const last = formatDateKey(addDays(weekStartDate, 6));
         return calendarTasks.filter(task => task.dateKey >= first && task.dateKey <= last);
@@ -10624,7 +6600,7 @@ const PlanModule = (function () {
 
     /**
      * Whose due tasks show, as the list view's switch: "My tasks N |
-     * Everyone N", and a face per person, each a toggle; with
+     * Everyone N", and on Everyone a face per person, each a toggle; with
      * faces picked, the Everyone half says whose ("Ingrid 4", "2 people 9")
      * and a click on it shows everyone again. Without "me" on the board,
      * Everyone and the faces. Only on a board with people.
@@ -10636,11 +6612,6 @@ const PlanModule = (function () {
         toggles.querySelectorAll('.plan-toolbar-pill--people').forEach(el => el.remove());
         if (toolbarMenu && toolbarMenu.key === 'people') closeToolbarMenu(false);
         if (!goalPeople.length) return;
-        // In the Lists menu instead (renderListsToggle), when there is one.
-        if (peopleInLists()) {
-            orderToolbarPills();
-            return;
-        }
         const da = currentLanguage === 'da';
         const picked = pickedTaskPeople();
         const ids = goalPeople.map(person => person.id);
@@ -10648,10 +6619,12 @@ const PlanModule = (function () {
         const justMe = me !== null && picked !== null && picked.length === 1 && picked[0] === me;
         const change = next => {
             writeTaskPeople(next !== null && (next.length === 0 || next.length === ids.length) ? null : next);
-            // Drawn again in the same frame: the events too, so nothing blinks.
             renderCalendar();
-            renderFreeformElements();
+            scheduleLayoutRefresh();
         };
+        const inView = tasksInView();
+        const countFor = who => inView.filter(task => task.assigneeIds.some(id => who.includes(id))).length;
+
         const wrap = document.createElement('div');
         wrap.className = 'plan-toolbar-pill--people plan-people-scope-row';
         wrap.setAttribute('role', 'group');
@@ -10659,22 +6632,24 @@ const PlanModule = (function () {
         ['pointerdown', 'mousedown', 'dblclick'].forEach(type =>
             wrap.addEventListener(type, e => e.stopPropagation()));
 
-        // The halves show no count of tasks, in either view.
-        const segment = (words, on, onClick, kind) => {
+        const segment = (words, count, on, onClick) => {
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = `plan-people-scope-btn plan-people-scope-btn--${kind}` + (on ? ' is-on' : '');
+            button.className = 'plan-people-scope-btn' + (on ? ' is-on' : '');
             button.setAttribute('aria-pressed', String(on));
             const name = document.createElement('span');
             name.textContent = words;
-            button.append(name);
+            const number = document.createElement('span');
+            number.className = 'plan-people-scope-count';
+            number.textContent = String(count);
+            button.append(name, number);
             button.addEventListener('click', e => { e.stopPropagation(); onClick(); });
             return button;
         };
         const switcher = document.createElement('div');
         switcher.className = 'plan-people-scope';
         if (me !== null) {
-            switcher.appendChild(segment(da ? 'Mig' : 'Me', justMe, () => change([me]), 'me'));
+            switcher.appendChild(segment(da ? 'Mine opgaver' : 'My tasks', countFor([me]), justMe, () => change([me])));
         }
         const someone = picked !== null && !justMe;
         const whose = !someone
@@ -10682,14 +6657,11 @@ const PlanModule = (function () {
             : picked.length === 1
                 ? firstNameOf(goalPeople.find(person => person.id === picked[0])?.name || '')
                 : (da ? `${picked.length} personer` : `${picked.length} people`);
-        switcher.appendChild(segment(whose, !justMe, () => change(null), 'all'));
+        switcher.appendChild(segment(whose, someone ? countFor(picked) : inView.length, !justMe, () => change(null)));
         wrap.appendChild(switcher);
 
-        // The faces: a toggle each, any number at once. On Me too, with the
-        // reader's own on: when they came and went, every other button of
-        // the bar moved, and the next press hit the wrong one.
-        wrap.classList.toggle('is-just-me', justMe);
-        {
+        // The faces, on Everyone: a toggle each, any number at once.
+        if (!justMe) {
             const faces = document.createElement('div');
             faces.className = 'plan-people-faces';
             goalPeople.forEach(person => {
@@ -10714,70 +6686,18 @@ const PlanModule = (function () {
         orderToolbarPills();
     }
 
-    /** Whose tasks show is chosen in the Lists menu, not by faces in the bar. */
-    function peopleInLists() {
-        return peopleInListsMenu && goalPeople.length > 0 && taskLists.length > 0;
-    }
-
-    /**
-     * The People side of the Tasks menu, at its left as tabs: My tasks and
-     * Everyone, then each person, each on or off of its own, as the faces
-     * in the bar are. The counts are what the Lists pick leaves.
-     */
-    function appendPeopleMenuRows(items) {
-        const da = currentLanguage === 'da';
-        const picked = pickedTaskPeople();
-        const ids = goalPeople.map(person => person.id);
-        const me = mePersonId && ids.includes(mePersonId) ? mePersonId : null;
-        const justMe = me !== null && picked !== null && picked.length === 1 && picked[0] === me;
-        const change = next => {
-            writeTaskPeople(next !== null && (next.length === 0 || next.length === ids.length) ? null : next);
-            // Drawn again in the same frame: the events too, so nothing blinks.
-            renderCalendar();
-            renderFreeformElements();
-        };
-        const inView = tasksInView().filter(taskShownForLists);
-        const countFor = who => inView.filter(task => taskIsFor(task, who)).length;
-        const row = (icon, words, count, on, onClick) => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'plan-list-menu-item plan-list-menu-tab' + (on ? ' is-on' : '');
-            button.setAttribute('role', 'menuitemcheckbox');
-            button.setAttribute('aria-checked', String(on));
-            const slot = document.createElement('span');
-            slot.className = 'plan-list-menu-icon';
-            if (icon) {
-                slot.classList.add('has-face');
-                slot.appendChild(icon);
-            }
-            button.append(slot, listMenuName(words), listMenuCount(count));
-            button.addEventListener('click', e => {
-                e.stopPropagation();
-                onClick();
-            });
-            return button;
-        };
-        if (me !== null) {
-            items.appendChild(row(null, da ? 'Mig' : 'Me', countFor([me]), justMe, () => change([me])));
-        }
-        items.appendChild(row(null, da ? 'Alle' : 'Everyone', inView.length, picked === null, () => change(null)));
-        const head = document.createElement('div');
-        head.className = 'plan-list-menu-heading is-static is-section';
-        head.textContent = da ? 'Personer' : 'People';
-        items.appendChild(head);
-        goalPeople.forEach(person => {
-            const on = picked !== null && !justMe && picked.includes(person.id);
-            items.appendChild(row(goalPersonDot(person), person.name, countFor([person.id]), on, () => {
-                const now = picked === null || justMe ? [] : picked;
-                change(now.includes(person.id) ? now.filter(id => id !== person.id) : [...now, person.id]);
-            }));
-        });
-    }
-
     /** How many of the tasks in view are on each list (NO_LIST_ID: on none). */
     function taskCountsByList() {
+        let inView = calendarTasks;
+        if (calendarViewMode === 'week') {
+            const first = formatDateKey(weekStartDate);
+            const end = new Date(weekStartDate);
+            end.setDate(end.getDate() + 6);
+            const last = formatDateKey(end);
+            inView = calendarTasks.filter(task => task.dateKey >= first && task.dateKey <= last);
+        }
         const counts = {};
-        tasksInView().filter(taskShownForPeople).forEach(task => {
+        inView.filter(taskShownForPeople).forEach(task => {
             const id = task.listId || NO_LIST_ID;
             counts[id] = (counts[id] || 0) + 1;
         });
@@ -10798,13 +6718,7 @@ const PlanModule = (function () {
     function listMenuIcon(list) {
         const slot = document.createElement('span');
         slot.className = 'plan-list-menu-icon';
-        if (list && list.picture && /^data:image\//.test(list.picture)) {
-            slot.classList.add('has-icon');
-            const img = createTaskIcon(list);
-            img.width = 14;
-            img.height = 14;
-            slot.appendChild(img);
-        } else if (list && Array.isArray(list.icon) && list.icon.length) {
+        if (list && Array.isArray(list.icon) && list.icon.length) {
             slot.classList.add('has-icon');
             const svg = createTaskIcon(list);
             svg.setAttribute('width', '14');
@@ -10825,8 +6739,7 @@ const PlanModule = (function () {
     function listMenuCount(count) {
         const number = document.createElement('span');
         number.className = 'plan-list-menu-count';
-        // No counts in the months: they show only the tasks ticked "Show in Months view".
-        if (count !== null && calendarViewMode === 'week') number.textContent = String(count || 0);
+        if (count !== null) number.textContent = String(count || 0);
         return number;
     }
 
@@ -10853,9 +6766,8 @@ const PlanModule = (function () {
         const isOn = id => !hidden.includes(id);
         const change = next => {
             writeHiddenLists(next);
-            // Drawn again in the same frame: the events too, so nothing blinks.
             renderCalendar();
-            renderFreeformElements();
+            scheduleLayoutRefresh();
         };
         const toggle = id => change(isOn(id) ? [...hidden, id] : hidden.filter(other => other !== id));
         const toggleGroup = groupIds => {
@@ -10866,13 +6778,6 @@ const PlanModule = (function () {
         };
         const shown = taskLists.filter(list => isOn(list.id)).length;
         const counts = taskCountsByList();
-        // With the people in this menu, the pill shows whose tasks show:
-        // the faces picked, before its words.
-        const withPeople = peopleInLists();
-        const pickedPeople = withPeople ? pickedTaskPeople() : null;
-        const avatars = pickedPeople
-            ? goalPeople.filter(person => pickedPeople.includes(person.id)).map(person => goalPersonDot(person))
-            : null;
 
         // A row as the To-Do's list menu has it: the list's icon (none:
         // an empty slot, so the names line up; never its letters), its
@@ -10893,40 +6798,15 @@ const PlanModule = (function () {
 
         toolbarPill(toggles, {
             key: 'lists',
-            // With the people in it, the menu picks the tasks, not only
-            // the lists: its name says so.
-            label: withPeople
-                ? (da ? 'Opgaver' : 'Tasks')
-                : hidden.length ? (da ? 'Lister' : 'Lists') : (da ? 'Alle lister' : 'All lists'),
-            title: withPeople
-                ? (da ? 'Vælg hvis og hvilke listers opgaver der vises' : 'Choose whose tasks show, and from which lists')
-                : (da ? 'Vælg hvilke listers opgaver der vises' : 'Choose which lists\' tasks show'),
+            label: hidden.length ? (da ? 'Lister' : 'Lists') : (da ? 'Alle lister' : 'All lists'),
+            title: da ? 'Vælg hvilke listers opgaver der vises' : 'Choose which lists\' tasks show',
             // Its words and count only: the lists' marks made the bar long.
             dots: [],
-            avatars: avatars && avatars.length ? avatars : null,
             shown,
             total: taskLists.length,
-            filtered: hidden.length > 0 || !!(avatars && avatars.length),
             fill: menu => {
                 const items = document.createElement('div');
                 items.className = 'plan-list-menu-items';
-                // With the people: two sides, the people at the left as
-                // tabs, the search and the lists at the right. Each side
-                // scrolls on its own.
-                let listsSide = menu;
-                if (withPeople) {
-                    menu.classList.add('plan-toolbar-menu--split');
-                    const peopleSide = document.createElement('div');
-                    peopleSide.className = 'plan-list-menu-people';
-                    peopleSide.setAttribute('role', 'group');
-                    peopleSide.setAttribute('aria-label', da ? 'Hvis opgaver' : 'Whose tasks');
-                    appendPeopleMenuRows(peopleSide);
-                    listsSide = document.createElement('div');
-                    listsSide.className = 'plan-list-menu-lists';
-                    listsSide.setAttribute('role', 'group');
-                    listsSide.setAttribute('aria-label', da ? 'Lister' : 'Lists');
-                    menu.append(peopleSide, listsSide);
-                }
                 const fold = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
                 const draw = () => {
                     items.replaceChildren();
@@ -11009,14 +6889,14 @@ const PlanModule = (function () {
                         if (e.key === 'Home' || e.key === 'End') e.stopPropagation();
                     });
                     search.appendChild(input);
-                    listsSide.appendChild(search);
+                    menu.appendChild(search);
                     // A frame after it opens, when the menu is placed. Not
                     // when a tick drew the menu again under the pointer.
                     if (!listsMenuOpen) requestAnimationFrame(() => input.focus({ preventScroll: true }));
                 }
                 listsMenuOpen = true;
                 draw();
-                listsSide.appendChild(items);
+                menu.appendChild(items);
             },
         });
         orderToolbarPills();
@@ -11029,11 +6909,11 @@ const PlanModule = (function () {
      */
     let calendarsSection = () => null;
 
-    /** Calendars, then Lists (Tasks), then People: the bar's order, whichever drew last. */
+    /** People, then Lists, then Calendars: the bar's order, whichever drew last. */
     function orderToolbarPills() {
         const toggles = container && container.querySelector('.plan-calendar-toggles');
         if (!toggles) return;
-        const wanted = ['.plan-toolbar-pill--calendars', '.plan-toolbar-pill--lists', '.plan-people-scope-row']
+        const wanted = ['.plan-people-scope-row', '.plan-toolbar-pill--lists', '.plan-toolbar-pill--calendars']
             .map(selector => toggles.querySelector(`:scope > ${selector}`))
             .filter(Boolean);
         const now = Array.from(toggles.children).filter(el => wanted.includes(el));
@@ -11056,13 +6936,8 @@ const PlanModule = (function () {
         if (!toggles) return;
         toggles.querySelectorAll('.plan-toolbar-pill--calendars').forEach(el => el.remove());
         const data = roadmapData();
-        const categories = sortRoadmapCategories((data && data.categories) || []);
+        const categories = (data && data.categories) || [];
         const cals = calendarsSection();
-        const sidebarSection = container.querySelector('.plan-calendar-roadmap-section');
-        if (sidebarSection) {
-            sidebarSection.textContent = '';
-            sidebarSection.classList.toggle('hidden', !categories.length);
-        }
         if (!categories.length && !cals) {
             if (toolbarMenu && toolbarMenu.key === 'calendars') closeToolbarMenu(false);
             return;
@@ -11085,35 +6960,6 @@ const PlanModule = (function () {
         const colourOf = roadmapColourOf;
         const shown = ids.filter(id => !isOff(id)).length;
         const allShown = shown === ids.length;
-        const fillRoadmap = menu => {
-            menu.appendChild(toolbarMenuHead('Roadmap', {
-                label: allShown ? tx('Hide all', 'Skjul alle') : tx('Show all', 'Vis alle'),
-                onClick: e => {
-                    e.stopPropagation();
-                    change({ shown: true, hidden: allShown ? ids : [] });
-                },
-            }));
-            const rows = categories.map(category => menu.appendChild(toolbarMenuRow({
-                colour: colourOf(category.id),
-                off: isOff(category.id),
-                name: category.label,
-                onToggle: () => toggle(category.id),
-                colourKey: `roadmap:${category.id}`,
-                // Its own colour first, to go back to.
-                choices: [ROADMAP_COLOURS[category.id] || '#64748b', ...ROADMAP_PALETTE],
-                onColour: colour => setRoadmapColour(category.id, colour),
-                redraw: renderCalendarsPill,
-            })));
-            rows.forEach((row, i) => { row.dataset.sortKey = categories[i].id; });
-            makeSortable(rows, order => {
-                writeRoadmapOrder(order);
-                renderCalendarsPill();
-            });
-        };
-        // The Roadmap's parts in the Calendars sidebar, above the calendars.
-        if (sidebarSection && categories.length) fillRoadmap(sidebarSection);
-        const sidebarOpen = Boolean(toggleCalendarSidebar) &&
-            container.classList.contains('has-calendar-sidebar');
 
         toolbarPill(toggles, {
             key: 'calendars',
@@ -11127,11 +6973,27 @@ const PlanModule = (function () {
             ],
             shown: shown + (cals ? cals.shown : 0),
             total: ids.length + (cals ? cals.total : 0),
-            // With the sidebar there, the button opens and closes it.
-            onPress: toggleCalendarSidebar || undefined,
-            pressed: sidebarOpen,
             fill: menu => {
-                if (categories.length) fillRoadmap(menu);
+                if (categories.length) {
+                    menu.appendChild(toolbarMenuHead('Roadmap', {
+                        label: allShown ? 'Hide all' : 'Show all',
+                        onClick: e => {
+                            e.stopPropagation();
+                            change({ shown: true, hidden: allShown ? ids : [] });
+                        },
+                    }));
+                    categories.forEach(category => menu.appendChild(toolbarMenuRow({
+                        colour: colourOf(category.id),
+                        off: isOff(category.id),
+                        name: category.label,
+                        onToggle: () => toggle(category.id),
+                        colourKey: `roadmap:${category.id}`,
+                        // Its own colour first, to go back to.
+                        choices: [ROADMAP_COLOURS[category.id] || '#64748b', ...CALENDAR_PALETTE],
+                        onColour: colour => setRoadmapColour(category.id, colour),
+                        redraw: renderCalendarsPill,
+                    })));
+                }
                 if (categories.length && cals) {
                     const line = document.createElement('div');
                     line.className = 'plan-toolbar-menu-divider';
@@ -11143,42 +7005,16 @@ const PlanModule = (function () {
         orderToolbarPills();
     }
 
-    /** The words of the button that connects a Google account. */
-    function connectGoogleLabel() {
-        const label = connectGoogleCalendarLabel;
-        if (typeof label === 'string') return label;
-        if (label && typeof label === 'object') return tx(label.en || '', label.da || label.en || '');
-        return tx('Connect Google Calendar account', 'Forbind en Google Kalender-konto');
-    }
-
-    /*
-     * The sync button, right of the Calendars pill, as Mail has one: a
-     * sync by hand is a thing of its own, not a line in a menu. It turns
-     * while a sync runs; its title says when the last one was.
-     */
-    function updateCalendarSyncButton() {
-        const button = container && container.querySelector('.plan-calendar-sync-btn');
-        if (!button) return;
-        button.classList.toggle('hidden', calendars.length === 0);
-        const busy = Boolean(calendarSyncInFlight);
-        button.classList.toggle('is-syncing', busy);
-        button.setAttribute('aria-busy', String(busy));
-        const words = tx('Sync now', 'Synkroniser nu');
-        button.setAttribute('aria-label', words);
-        button.title = `${words} · ${calendarSyncedWords()}`;
-    }
-
     /** "Synced 10:30", or with the day when it was not today. */
     function calendarSyncedWords() {
-        if (calendarSyncInFlight) return tx('Syncing…', 'Synkroniserer…');
-        if (!calendarLastSync) return tx('Not synced yet', 'Ikke synkroniseret endnu');
+        if (calendarSyncInFlight) return 'Syncing…';
+        if (!calendarLastSync) return 'Not synced yet';
         const when = new Date(calendarLastSync);
-        if (Number.isNaN(when.getTime())) return tx('Not synced yet', 'Ikke synkroniseret endnu');
-        const time = when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...clockOptions() });
-        const synced = tx('Synced', 'Synkroniseret');
-        if (formatDateKey(when) === formatDateKey(new Date())) return `${synced} ${time}`;
+        if (Number.isNaN(when.getTime())) return 'Not synced yet';
+        const time = when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        if (formatDateKey(when) === formatDateKey(new Date())) return `Synced ${time}`;
         const months = currentLanguage === 'da' ? MONTHS_DA : MONTHS_EN;
-        return `${synced} ${when.getDate()} ${months[when.getMonth()].slice(0, 3).toLowerCase()}, ${time}`;
+        return `Synced ${when.getDate()} ${months[when.getMonth()].slice(0, 3)}, ${time}`;
     }
 
     function createDayMoreButton(dateKey, count, expanded) {
@@ -11222,34 +7058,19 @@ const PlanModule = (function () {
 
         // Apply styling
         if (note.fontFamily) el.style.fontFamily = note.fontFamily + ', sans-serif';
-        if (note.fontColor) el.style.color = note.source === 'calendar' ? eventTint(note.fontColor) : note.fontColor;
+        if (note.fontColor) el.style.color = note.fontColor;
         if (note.bgColor) el.style.backgroundColor = note.bgColor;
         applyNoteTextStyle(el, note);
 
         el.dataset.noteId = note.id;
         if (note.source === 'calendar') {
-            el.title = `${tx('From calendar', 'Fra kalender')}: ${note.calendarName || tx('Unknown', 'Ukendt')}`;
+            el.title = `From calendar: ${note.calendarName || 'Unknown'}`;
         }
 
         // Track dragging to distinguish from click
         let hasDragged = false;
-        const isCalendarNote = note.source === 'calendar';
-        const calendarUid = isCalendarNote ? String(note.calendarEventUid || '') : '';
-        const isTempCalendarNote = isCalendarNote && calendarUid.startsWith('temp-');
-        const isMultiDayTimedCalendarNote = isCalendarNote &&
-            !note.isAllDay &&
-            typeof note.startMinutes === 'number' &&
-            Boolean(note.endDateKey && note.endDateKey !== note.dateKey);
-        const canHighlightCalendarDrop = isCalendarNote &&
-            Boolean(moveEvent) &&
-            note.calendarKind === 'google' &&
-            Boolean(calendarUid) &&
-            !isTempCalendarNote &&
-            !isMultiDayTimedCalendarNote &&
-            canModifyCalendarNote(note);
 
         el.addEventListener('mousedown', e => {
-            if (e.button !== 0) return;
             if (el.getAttribute('contenteditable') === 'true') return;
 
             e.preventDefault();
@@ -11282,17 +7103,9 @@ const PlanModule = (function () {
             // Hide original while dragging
             el.style.opacity = '0.3';
 
-            let overRow = null;
-            const markRow = (row) => {
-                if (row === overRow) return;
-                if (overRow) overRow.classList.remove('is-task-drop-target');
-                if (row) row.classList.add('is-task-drop-target');
-                overRow = row;
-            };
-
-            const onMouseMove = mouseMoveEvent => {
-                const deltaX = pointerX(mouseMoveEvent) - mouseStartX;
-                const deltaY = pointerY(mouseMoveEvent) - mouseStartY;
+            const onMouseMove = moveEvent => {
+                const deltaX = pointerX(moveEvent) - mouseStartX;
+                const deltaY = pointerY(moveEvent) - mouseStartY;
 
                 if (Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5) {
                     hasDragged = true;
@@ -11300,66 +7113,23 @@ const PlanModule = (function () {
 
                 dragClone.style.left = (dragX + deltaX) + 'px';
                 dragClone.style.top = (dragY + deltaY) + 'px';
-
-                if (hasDragged && canHighlightCalendarDrop) {
-                    const hoverKey = roadmapDayAtPoint(mouseMoveEvent.clientX, mouseMoveEvent.clientY);
-                    const hoverRow = hoverKey && hoverKey !== note.dateKey
-                        ? container.querySelector(`.plan-day-row[data-date-key="${hoverKey}"]`)
-                        : null;
-                    markRow(hoverRow);
-                }
             };
 
-            const onMouseUp = mouseUpEvent => {
+            const onMouseUp = moveEvent => {
                 document.removeEventListener('mousemove', onMouseMove);
                 document.removeEventListener('mouseup', onMouseUp);
 
-                markRow(null);
                 isDragInProgress = false;  // Re-enable render
                 dragClone.remove();
                 el.style.opacity = '1';
 
                 if (hasDragged) {
-                    const swallow = (clickEvent) => {
-                        clickEvent.stopPropagation();
-                        clickEvent.preventDefault();
-                    };
-                    window.addEventListener('click', swallow, { capture: true, once: true });
-                    setTimeout(() => window.removeEventListener('click', swallow, true), 0);
-
-                    if (isCalendarNote) {
-                        // A calendar event's date comes from its calendar, not local state:
-                        // moving to another day asks the host to update the event on Google.
-                        const dropDateKey = roadmapDayAtPoint(mouseUpEvent.clientX, mouseUpEvent.clientY);
-                        if (dropDateKey && dropDateKey !== note.dateKey) {
-                            const target = window.PlanCalendarEvents?.monthCalendarMoveTarget?.(note, dropDateKey);
-                            if (moveEvent && target && !isTempCalendarNote) {
-                                Promise.resolve(moveEvent(buildOpenedEventPayload(note), target))
-                                    .catch((err) => console.error('[Plan] Could not move the event:', err));
-                            }
-                            return;
-                        }
-                        if (dropDateKey === note.dateKey && !el.closest('.plan-day-line, .plan-day-stack')) {
-                            const canvasRect = rectOf(canvasLayer);
-                            const cursorX = pointerX(mouseUpEvent) - canvasRect.left;
-                            const cursorY = pointerY(mouseUpEvent) - canvasRect.top;
-                            const adjustedX = cursorX - clickOffsetX;
-                            const snapped = findClosestDateRowPosition(adjustedX, cursorY);
-                            if (snapped.dateKey === note.dateKey) {
-                                note.offsetX = snapped.offsetX;
-                                saveData();
-                                renderFreeformElements();
-                            }
-                        }
-                        return;
-                    }
-
                     // Use cursor position for snapping
                     // findClosestDateRowPosition expects viewport-relative coordinates 
                     // (matching how it uses getBoundingClientRect for row positions)
                     const canvasRect = rectOf(canvasLayer);
-                    const cursorX = pointerX(mouseUpEvent) - canvasRect.left;
-                    const cursorY = pointerY(mouseUpEvent) - canvasRect.top;
+                    const cursorX = pointerX(moveEvent) - canvasRect.left;
+                    const cursorY = pointerY(moveEvent) - canvasRect.top;
 
                     // Subtract click offset so the note's left edge maintains relative position to cursor
                     const adjustedX = cursorX - clickOffsetX;
@@ -11384,30 +7154,17 @@ const PlanModule = (function () {
                         console.warn('[Plan] No valid drop target, restoring original position');
                         renderFreeformElements();
                     }
-                } else if (isCalendarNote) {
-                    openEventCard(note, el);
                 } else {
                     // It was a click, show editor
                     // Store click position for cursor placement
-                    window._lastClickEvent = { clientX: mouseUpEvent.clientX, clientY: mouseUpEvent.clientY };
-                    showNoteEditor(note.id, el, mouseUpEvent.shiftKey);
+                    window._lastClickEvent = { clientX: moveEvent.clientX, clientY: moveEvent.clientY };
+                    showNoteEditor(note.id, el, moveEvent.shiftKey);
                 }
             };
 
             document.addEventListener('mousemove', onMouseMove);
             document.addEventListener('mouseup', onMouseUp);
         });
-
-        if (note.source === 'calendar') {
-            el.addEventListener('dblclick', (e) => {
-                e.stopPropagation();
-            });
-            el.addEventListener('contextmenu', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                openEventMenu(note, el, pointerX(e), pointerY(e));
-            });
-        }
 
         // Handle input for inline editing
         el.addEventListener('input', () => {
@@ -11418,194 +7175,6 @@ const PlanModule = (function () {
 
 
         return el;
-    }
-
-    /*
-     * Multi-day calendar events in the Months view are bars down the days.
-     * Bars whose days overlap get lanes side by side, so they do not lie on
-     * top of each other and their names do not mix. A group of bars that
-     * overlap shares a lane count; the names stand beside the outermost bar.
-     */
-    let monthBarLanes = new Map();
-    const MONTH_BAR_LANE = 14;
-    const monthBarKey = (line) => String(line.calendarEventUid || line.id);
-
-    function laneMonthBars(lines) {
-        const bars = lines
-            .filter((l) => (l.source === 'calendar' || l.isCalendarEvent) && l.startDate && l.endDate && l.startDate !== l.endDate)
-            .sort((a, b) => a.startDate.localeCompare(b.startDate) || b.endDate.localeCompare(a.endDate) || monthBarKey(a).localeCompare(monthBarKey(b)));
-        const lanes = new Map();
-        let group = [];
-        let groupEnd = '';
-        let laneEnds = [];
-        const closeGroup = () => {
-            group.forEach((key) => { lanes.get(key).lanes = laneEnds.length; });
-            group = [];
-            laneEnds = [];
-        };
-        bars.forEach((bar) => {
-            if (group.length && bar.startDate > groupEnd) closeGroup();
-            let lane = laneEnds.findIndex((end) => end < bar.startDate);
-            if (lane === -1) lane = laneEnds.push('') - 1;
-            laneEnds[lane] = bar.endDate;
-            const key = monthBarKey(bar);
-            lanes.set(key, { lane, lanes: 1 });
-            group.push(key);
-            if (group.length === 1 || bar.endDate > groupEnd) groupEnd = bar.endDate;
-        });
-        closeGroup();
-        return lanes;
-    }
-
-    /*
-     * After the days and the bars are drawn: nothing in a day stands under a
-     * bar, and no name stands on another.
-     *
-     * - The items of a day begin after the bars that cross it.
-     * - The name of a bar is one line, on a day of the event with nothing on
-     *   it, the one nearest its middle. It has two lines when the day after
-     *   is free as well. With no free day it goes after the items of the day
-     *   with the most room, or, with no room at all, only in the bar's tip.
-     */
-    const MONTH_BAR_NAME_LEAST = 48;
-
-    function placeMonthBarNames() {
-        container.querySelectorAll('.plan-note-area[data-bar-room]').forEach((area) => {
-            area.style.marginLeft = '';
-            delete area.dataset.barRoom;
-        });
-        const bars = Array.from(canvasLayer.querySelectorAll('.plan-note-line-container.vertical-line'))
-            .filter((el) => el.style.display !== 'none' && el.dataset.startDate);
-        if (!bars.length) return;
-
-        const days = new Map(); // each day under a bar: its row, and what is free of it
-        const dayOf = (row) => {
-            if (!days.has(row)) {
-                const area = row.querySelector('.plan-note-area');
-                days.set(row, { row, area, from: rectOf(area).left, taken: area.children.length > 0 });
-            }
-            return days.get(row);
-        };
-        const spans = bars.map((el) => {
-            const column = container.querySelector(`.plan-day-row[data-date-key="${el.dataset.startDate}"]`).parentElement;
-            const rows = Array.from(column.querySelectorAll('.plan-day-row[data-date-key]'))
-                .filter((row) => row.dataset.dateKey >= el.dataset.startDate && row.dataset.dateKey <= el.dataset.endDate);
-            const box = rectOf(el);
-            const span = { el, box, days: rows.map(dayOf) };
-            // A bar the reader moved far to the side has the items before it.
-            const first = span.days[0];
-            if (first && box.right - rectOf(first.area).left < rectOf(first.area).width / 2) {
-                span.days.forEach((day) => { day.from = Math.max(day.from, box.right + 3); });
-            }
-            return span;
-        });
-        days.forEach((day) => {
-            const room = day.from - rectOf(day.area).left;
-            if (room <= 0) return;
-            day.area.style.marginLeft = `${room}px`;
-            day.area.dataset.barRoom = '1';
-        });
-
-        // The shortest first: a long one has more days to choose from.
-        spans.sort((a, b) => a.days.length - b.days.length).forEach((span) => {
-            const label = span.el.querySelector('.plan-line-label');
-            if (!label || !span.days.length) return;
-            span.el.title = `${label.textContent}\n${span.el.title}`;
-            const middle = (span.days.length - 1) / 2;
-            const nearest = span.days.map((day, at) => ({ day, at }))
-                .sort((a, b) => Math.abs(a.at - middle) - Math.abs(b.at - middle) || a.at - b.at);
-            let place = nearest.find(({ day }) => !day.taken);
-            let from = place ? Math.max(place.day.from, span.box.right + 3) : 0;
-            if (!place) {
-                const after = nearest.map(({ day, at }) => ({ day, at, from: monthDayItemsEnd(day) + 8 }))
-                    .sort((a, b) => a.from - b.from)[0];
-                if (rectOf(after.day.area).right - after.from >= MONTH_BAR_NAME_LEAST) {
-                    place = after;
-                    from = after.from;
-                }
-            }
-            if (!place) {
-                label.style.display = 'none';
-                return;
-            }
-            const row = rectOf(place.day.row);
-            const below = span.days[place.at + 1];
-            place.day.taken = true;
-            label.classList.add('is-placed');
-            label.style.maxWidth = `${Math.floor(rectOf(place.day.area).right - from - 2)}px`;
-            label.style.left = `${from - span.box.left}px`;
-            label.style.top = `${row.top + row.height / 2 - span.box.top}px`;
-            if (label.scrollWidth > label.clientWidth && below && !below.taken) {
-                below.taken = true;
-                label.classList.add('has-two-lines');
-                label.style.top = `${row.bottom - span.box.top}px`;
-            }
-            place.day.end = rectOf(label).right;
-        });
-    }
-
-    /** Where the words of a day end, from the left: its items, or a bar's name. */
-    function monthDayItemsEnd(day) {
-        return Array.from(day.area.querySelectorAll('.plan-note-text, .plan-day-more'))
-            .reduce((end, el) => Math.max(end, rectOf(el).right), Math.max(day.from, day.end || 0));
-    }
-
-    // Helper to render a line, splitting it if it crosses month boundaries
-    function renderLineOrSplit(line, container) {
-        if (!line.startDate || !line.endDate) {
-            // Legacy line without dates, just render
-            container.appendChild(createLine(line));
-            return;
-        }
-
-        const startParts = line.startDate.split('-').map(Number);
-        const endParts = line.endDate.split('-').map(Number);
-
-        // Check if year and month are the same
-        if (startParts[0] === endParts[0] && startParts[1] === endParts[1]) {
-            // Same month, render normally
-            container.appendChild(createLine(line));
-            return;
-        }
-
-        // Crosses month boundary - split into segments
-        let currentYear = startParts[0];
-        let currentMonth = startParts[1];
-
-        // Loop from start month to end month
-        while (currentYear < endParts[0] || (currentYear === endParts[0] && currentMonth <= endParts[1])) {
-            const isFirstSegment = currentYear === startParts[0] && currentMonth === startParts[1];
-            const isLastSegment = currentYear === endParts[0] && currentMonth === endParts[1];
-
-            const segmentStart = isFirstSegment ? line.startDate :
-                `${currentYear}-${String(currentMonth).padStart(2, '0')}-01`;
-
-            // Calculate last day of current month
-            const daysInMonth = new Date(currentYear, currentMonth, 0).getDate();
-            const segmentEnd = isLastSegment ? line.endDate :
-                `${currentYear}-${String(currentMonth).padStart(2, '0')}-${daysInMonth}`;
-
-            // Clone line properties
-            const segment = { ...line };
-            // Generate a transient ID for the segment so it doesn't conflict
-            segment.id = line.id + `-seg-${currentYear}-${currentMonth}`;
-            segment.startDate = segmentStart;
-            segment.endDate = segmentEnd;
-            // Tag so createLine still renders single-day tail segments as vertical bars
-            segment.isMultiDaySegment = true;
-            // Keep a reference to the full line so edits, menus, and drags act on the real event
-            segment.sourceLine = line;
-
-            // Render this segment
-            container.appendChild(createLine(segment));
-
-            // Move to next month
-            currentMonth++;
-            if (currentMonth > 12) {
-                currentMonth = 1;
-                currentYear++;
-            }
-        }
     }
 
     function createLine(line) {
@@ -11624,8 +7193,6 @@ const PlanModule = (function () {
         if (isCalendarMultiDay) {
             // Render as VERTICAL line spanning multiple dates
             containerEl.classList.add('calendar-event', 'vertical-line');
-            containerEl.dataset.startDate = line.startDate;
-            containerEl.dataset.endDate = line.endDate;
 
             // Find all rows for the date range
             const startRow = container.querySelector(`.plan-day-row[data-date-key="${line.startDate}"]`);
@@ -11644,9 +7211,7 @@ const PlanModule = (function () {
             // verticalLineX stores extra offset from default (50px from row start)
             const rowLeftRelative = startRect.left - containerRect.left + calendarContainer.scrollLeft;
             const userOffset = line.verticalLineX !== undefined ? line.verticalLineX : 50;
-            const laneInfo = monthBarLanes.get(monthBarKey(line)) || { lane: 0, lanes: 1 };
-            const laneOffset = laneInfo.lane * MONTH_BAR_LANE;
-            const xPos = rowLeftRelative + userOffset + laneOffset;
+            const xPos = rowLeftRelative + userOffset;
             const topY = startRect.top - containerRect.top + calendarContainer.scrollTop;
             const bottomY = endRect.bottom - containerRect.top + calendarContainer.scrollTop;
             const lineHeight = bottomY - topY;
@@ -11666,7 +7231,7 @@ const PlanModule = (function () {
             lineEl.style.top = '0';
             lineEl.style.width = width + 'px';
             lineEl.style.height = '100%';
-            lineEl.style.background = eventTint(color);
+            lineEl.style.background = color;
             lineEl.style.borderRadius = '4px';
             lineEl.style.cursor = 'pointer';
 
@@ -11675,180 +7240,106 @@ const PlanModule = (function () {
             labelEl.className = 'plan-line-label vertical';
             labelEl.textContent = line.label || '';
             labelEl.style.position = 'absolute';
-            // Beside the outermost bar of its group, and stacked: each lane's
-            // name a line below the one before, around the middle.
-            labelEl.style.left = ((laneInfo.lanes - 1 - laneInfo.lane) * MONTH_BAR_LANE + width + 4) + 'px';
+            labelEl.style.left = (width + 4) + 'px';
             labelEl.style.top = '50%';
-            labelEl.style.transform = `translateY(${(laneInfo.lane - (laneInfo.lanes - 1) / 2) * 100 - 50}%)`;
-            // Its own width, up to 150px: in the bar's 8px box it broke at
-            // every word. In a group of bars each name keeps to one line, so
-            // the stacked names do not run into each other.
-            labelEl.style.width = 'max-content';
+            labelEl.style.transform = 'translateY(-50%)';
             labelEl.style.maxWidth = '150px';
-            if (laneInfo.lanes > 1) {
-                labelEl.style.whiteSpace = 'nowrap';
-                labelEl.style.overflow = 'hidden';
-                labelEl.style.textOverflow = 'ellipsis';
-                labelEl.title = line.label || '';
-            } else {
-                labelEl.style.wordWrap = 'break-word';
-                labelEl.style.whiteSpace = 'normal';
-            }
+            labelEl.style.wordWrap = 'break-word';
+            labelEl.style.whiteSpace = 'normal';
             labelEl.style.cursor = 'pointer';
             if (line.fontFamily) labelEl.style.fontFamily = line.fontFamily + ', sans-serif';
-            if (line.fontColor) labelEl.style.color = eventTint(line.fontColor);
+            if (line.fontColor) labelEl.style.color = line.fontColor;
 
-            containerEl.title = `${tx('From calendar', 'Fra kalender')}: ${line.calendarName || tx('Unknown', 'Ukendt')}`;
+            containerEl.title = `From calendar: ${line.calendarName || 'Unknown'}`;
             containerEl.appendChild(lineEl);
             containerEl.appendChild(labelEl);
 
-            // It is a calendar event, so it acts as the other events do: a
-            // click selects it, a double-click opens the event card, and a
-            // right click opens the event menu. It is not a drawn line: no
-            // line toolbar, and its name is not edited here. A drag moves
-            // it: to other days, the number of days kept (an event the
-            // reader can change on Google), or sideways in its days, which
-            // only the board keeps.
-            let movedBar = false;
+            // Horizontal drag to move vertical line left/right
+            let isDragging = false;
+            let dragStartX = 0;
+            let initialLeft = 0;
 
-            const eventLine = line.sourceLine || line;
-            const eventUid = String(eventLine.calendarEventUid || '');
-            const canMoveDays = Boolean(moveEvent) && eventLine.calendarKind === 'google' &&
-                Boolean(eventUid) && !eventUid.startsWith('temp-') && canModifyCalendarNote(eventLine);
-            containerEl.style.cursor = canMoveDays ? 'grab' : 'ew-resize';
-            labelEl.style.cursor = containerEl.style.cursor;
-            lineEl.style.cursor = containerEl.style.cursor;
+            containerEl.style.cursor = 'ew-resize'; // Show horizontal resize cursor
+            labelEl.style.cursor = 'ew-resize'; // Also on label
 
             containerEl.addEventListener('mousedown', (e) => {
-                if (e.button !== 0) return;
+                if (labelEl.getAttribute('contenteditable') === 'true') return;
+
+                isDragInProgress = true;  // Prevent render during drag
+                isDragging = true;
+                dragStartX = pointerX(e);
+                initialLeft = parseFloat(containerEl.style.left) || 0;
                 e.preventDefault();
                 e.stopPropagation();
-                const dragStartX = pointerX(e);
-                const dragStartY = pointerY(e);
-                const initialLeft = parseFloat(containerEl.style.left) || 0;
-                const initialTop = parseFloat(containerEl.style.top) || 0;
-                const rowAt = (x, y) => {
-                    const key = roadmapDayAtPoint(x, y);
-                    return key ? container.querySelector(`.plan-day-row[data-date-key="${key}"]`) : null;
-                };
-                // The day the bar was taken by: it stays under the pointer.
-                const fromRow = canMoveDays ? rowAt(e.clientX, e.clientY) : null;
-                let overRow = fromRow;
-                movedBar = false;
-                const dayNumber = (key) => {
-                    const [y, m, d] = key.split('-').map(Number);
-                    return Math.round(Date.UTC(y, m - 1, d) / 86400000);
-                };
-                const dayKey = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
-                // The whole event on the days it is held over: all its
-                // days, in each month it reaches into. The bar taken can be
-                // one part of it (the days of one month), and alone it
-                // showed the event shorter than it is.
-                const layer = containerEl.parentNode;
-                let preview = null;
-                let previewShift = 0;
-                const eventBars = () => Array.from(layer.querySelectorAll('.plan-note-line-container'))
-                    .filter((el) => el.dataset.lineId === eventLine.id ||
-                        String(el.dataset.lineId).startsWith(`${eventLine.id}-seg-`));
-                const showPreview = (shift) => {
-                    if (preview && shift === previewShift) return;
-                    if (preview) preview.remove();
-                    preview = null;
-                    previewShift = shift;
-                    eventBars().forEach((el) => { el.style.visibility = shift ? 'hidden' : ''; });
-                    if (!shift) return;
-                    preview = document.createElement('div');
-                    preview.className = 'plan-month-bar-preview';
-                    renderLineOrSplit({
-                        ...eventLine,
-                        id: `${eventLine.id}-preview`,
-                        startDate: dayKey(dayNumber(eventLine.startDate) + shift),
-                        endDate: dayKey(dayNumber(eventLine.endDate) + shift),
-                    }, preview);
-                    preview.querySelectorAll('.plan-note-line-container').forEach((el) => el.classList.add('is-dragging'));
-                    layer.appendChild(preview);
-                };
 
-                const onMouseMove = (moveEvent_) => {
-                    const deltaX = pointerX(moveEvent_) - dragStartX;
-                    const deltaY = pointerY(moveEvent_) - dragStartY;
-                    if (!movedBar && Math.hypot(deltaX, fromRow ? deltaY : 0) < 4) return;
-                    if (!movedBar) {
-                        movedBar = true;
-                        isDragInProgress = true;  // Prevent render during drag
-                        closeEventCard();
-                        containerEl.classList.add('is-dragging');
-                    }
-                    if (!fromRow) {
-                        containerEl.style.left = (initialLeft + deltaX) + 'px';
-                        return;
-                    }
-                    // From day to day: the bar goes by whole days, and to
-                    // the month the pointer is over.
-                    containerEl.style.pointerEvents = 'none';
-                    overRow = rowAt(moveEvent_.clientX, moveEvent_.clientY) || overRow;
-                    containerEl.style.pointerEvents = '';
-                    const shift = dayNumber(overRow.dataset.dateKey) - dayNumber(fromRow.dataset.dateKey);
-                    showPreview(shift);
-                    // On its own day: sideways in it, as before.
-                    containerEl.style.left = (initialLeft + (shift ? 0 : deltaX)) + 'px';
+                const onMouseMove = (moveEvent) => {
+                    if (!isDragging) return;
+                    const deltaX = pointerX(moveEvent) - dragStartX;
+                    const newLeft = initialLeft + deltaX;
+                    containerEl.style.left = newLeft + 'px';
                 };
 
                 const onMouseUp = () => {
+                    isDragInProgress = false;  // Re-enable render
+                    if (isDragging) {
+                        isDragging = false;
+                        // Save the new horizontal position as relative offset from row
+                        const newLeft = parseFloat(containerEl.style.left) || 0;
+                        // Calculate relative offset: newLeft - rowLeftRelative = userOffset
+                        line.verticalLineX = newLeft - rowLeftRelative;
+                        saveData();
+                    }
                     document.removeEventListener('mousemove', onMouseMove);
                     document.removeEventListener('mouseup', onMouseUp);
-                    if (!movedBar) return;
-                    isDragInProgress = false;  // Re-enable render
-                    containerEl.classList.remove('is-dragging');
-                    if (fromRow && overRow && overRow !== fromRow) {
-                        const shift = dayNumber(overRow.dataset.dateKey) - dayNumber(fromRow.dataset.dateKey);
-                        const shown = preview;
-                        Promise.resolve(moveEvent(buildOpenedEventPayload(eventLine), {
-                            dateKey: dayKey(dayNumber(eventLine.startDate) + shift),
-                            endDateKey: dayKey(dayNumber(eventLine.endDate) + shift),
-                            startMinutes: 0,
-                            endMinutes: 0,
-                            isAllDay: true,
-                        }))
-                            .catch((err) => console.error('[Plan] Could not move the event:', err))
-                            // Not moved after all (a calendar that is only
-                            // read): the bar goes back to its days.
-                            .then(() => {
-                                if (shown) shown.remove();
-                                if (!isDragInProgress) renderFreeformElements();
-                            });
-                        return;
-                    }
-                    showPreview(0);
-                    const newLeft = parseFloat(containerEl.style.left) || 0;
-                    const nextOffset = newLeft - rowLeftRelative - laneOffset;
-                    line.verticalLineX = nextOffset;
-                    eventLine.verticalLineX = nextOffset;
-                    saveData();
-                    if (line.sourceLine) renderFreeformElements();
                 };
 
                 document.addEventListener('mousemove', onMouseMove);
                 document.addEventListener('mouseup', onMouseUp);
             });
 
-            containerEl.addEventListener('click', (e) => {
+            // Click to select and show line toolbar (same as user-drawn lines)
+            const selectLine = (e) => {
+                if (isDragging) return; // Don't select during drag
                 e.stopPropagation();
-                // The click that ends a sideways drag is not a click.
-                if (movedBar) {
-                    movedBar = false;
-                    return;
+                showLineEditor(line.id, containerEl);
+            };
+
+            lineEl.addEventListener('click', selectLine);
+            labelEl.addEventListener('click', selectLine);
+
+            // Double-click to edit label in place
+            const editLabel = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                labelEl.setAttribute('contenteditable', 'true');
+                labelEl.focus();
+                // Select all text
+                const range = document.createRange();
+                range.selectNodeContents(labelEl);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+            };
+
+            lineEl.addEventListener('dblclick', editLabel);
+            labelEl.addEventListener('dblclick', editLabel);
+
+            // Save on blur/enter
+            labelEl.addEventListener('blur', () => {
+                labelEl.removeAttribute('contenteditable');
+                line.label = labelEl.textContent.trim();
+                saveData();
+            });
+
+            labelEl.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    labelEl.blur();
                 }
-                openEventCard(eventLine, containerEl);
-            });
-            containerEl.addEventListener('dblclick', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-            });
-            containerEl.addEventListener('contextmenu', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                openEventMenu(eventLine, containerEl, pointerX(e), pointerY(e));
+                if (e.key === 'Escape') {
+                    labelEl.textContent = line.label || '';
+                    labelEl.blur();
+                }
             });
 
             return containerEl;
@@ -11904,7 +7395,7 @@ const PlanModule = (function () {
         if (line.fontColor) labelEl.style.color = line.fontColor;
 
         if (line.source === 'calendar') {
-            containerEl.title = `${tx('From calendar', 'Fra kalender')}: ${line.calendarName || tx('Unknown', 'Ukendt')}`;
+            containerEl.title = `From calendar: ${line.calendarName || 'Unknown'}`;
         }
 
         // Endpoint handles (hidden by default, shown when selected)
@@ -12208,6 +7699,109 @@ const PlanModule = (function () {
         return containerEl;
     }
 
+    // Create inline text input for new notes
+    function createFreeformInput(x, y, dateKey, offsetX) {
+        // Remove any existing input (check if still attached to DOM to avoid race condition with blur handler)
+        const existingInput = canvasLayer.querySelector('.plan-note-input-inline');
+        if (existingInput && existingInput.parentNode) existingInput.remove();
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'plan-note-input-inline';
+        input.style.left = x + 'px';
+        input.style.top = y + 'px';
+
+        const finishEditing = () => {
+            const text = input.value.trim();
+            if (input.parentNode) input.remove();
+
+            if (text && dateKey) {
+                pushHistory();
+                const noteId = Date.now().toString();
+                const note = {
+                    id: noteId,
+                    text: text,
+                    dateKey: dateKey,
+                    offsetX: offsetX || 0,
+                    group: activeGroup
+                };
+                freeformNotes.push(note);
+                saveData();
+
+                // Create and add note element to the date row's note-area
+                const el = createNote(note);
+                if (el) {
+                    const row = container.querySelector(`.plan-day-row[data-date-key="${dateKey}"]`);
+                    if (row) {
+                        const noteArea = row.querySelector('.plan-note-area');
+                        if (noteArea) noteArea.appendChild(el);
+                    }
+                }
+            } else if (text && !dateKey) {
+                console.warn('[Plan] Note not saved - dateKey is missing. Text:', text);
+            }
+        };
+
+        input.addEventListener('blur', finishEditing);
+        input.addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                input.blur();
+            } else if (e.key === 'Escape') {
+                input.value = '';
+                input.blur();
+            }
+        });
+
+        canvasLayer.appendChild(input);
+        input.focus();
+        giveWideCaret(input);
+        // The caret can be taken in the same moment by what comes after the
+        // click (the window, a menu that closes). Ask for it one more time.
+        requestAnimationFrame(() => {
+            if (input.isConnected && document.activeElement !== input) input.focus();
+        });
+    }
+
+    // A caret that is easy to see. The caret of a text box has one width, and
+    // CSS cannot change it. While the caret is at the end of the words (where
+    // it is while the reader types), the box hides its own caret and a bar of
+    // 2px is drawn in its place. Anywhere else, the box shows its own caret.
+    function giveWideCaret(input) {
+        // A bar from a box that is gone must not stay. A box that is taken
+        // out of the page with the caret in it gets no "blur" in the desktop
+        // app's web view, so the bar of that box is looked for here too.
+        input.parentNode.querySelectorAll(':scope > .plan-note-caret').forEach((old) => old.remove());
+        const bar = document.createElement('span');
+        bar.className = 'plan-note-caret';
+        input._wideCaretBar = bar;
+        const ruler = document.createElement('canvas').getContext('2d');
+        const place = () => {
+            if (!input.isConnected) { bar.remove(); return; }
+            const atEnd = input.selectionStart === input.value.length && input.selectionEnd === input.value.length;
+            const on = atEnd && document.activeElement === input;
+            input.classList.toggle('plan-note-input-inline--own-caret', on);
+            bar.style.display = on ? 'block' : 'none';
+            if (!on) return;
+            const style = getComputedStyle(input);
+            ruler.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            const words = ruler.measureText(input.value).width;
+            const height = parseFloat(style.fontSize) * 1.1;
+            bar.style.left = `${input.offsetLeft + parseFloat(style.paddingLeft) + words}px`;
+            // A text box puts its words in the middle of its height. In a row
+            // that stretches the box, the top of the box is not the top of the words.
+            bar.style.top = `${input.offsetTop + Math.max(0, (input.offsetHeight - height) / 2)}px`;
+            bar.style.height = `${height}px`;
+            // Start the blink again, so the bar shows at once after a key.
+            bar.style.animation = 'none';
+            void bar.offsetWidth;
+            bar.style.animation = '';
+        };
+        ['input', 'keyup', 'click', 'focus', 'select'].forEach((type) => input.addEventListener(type, place));
+        input.addEventListener('blur', () => bar.remove());
+        input.parentNode.appendChild(bar);
+        place();
+    }
     // Find the closest date row position for snapping
     // Input: x, y are canvas-relative (from mouse event relative to canvasLayer.getBoundingClientRect())
     // Since canvas scrolls with content, these are effectively content-relative
@@ -12399,7 +7993,7 @@ const PlanModule = (function () {
         input.type = 'text';
         input.className = 'plan-line-label-input';
         input.value = line.label || '';
-        input.placeholder = tx('Add label...', 'Tilføj etiket...');
+        input.placeholder = 'Add label...';
         input.style.left = (labelRect.left - containerRect.left) + 'px';
         input.style.top = (labelRect.top - containerRect.top + calendarContainer.scrollTop - 10) + 'px';
 
@@ -12603,7 +8197,6 @@ const PlanModule = (function () {
 
     // Deselect all selected elements and hide toolbars
     function deselectElement() {
-        clearSelectedCalendarEvent();
         selectedElements.forEach(sel => {
             sel.element.classList.remove('selected');
 
@@ -12728,8 +8321,7 @@ const PlanModule = (function () {
                 renderFreeformElements();
                 updatePeriodDisplay();
                 renderWeekGoals();
-                // The hours stay where they were: another week, the same time of day.
-                requestAnimationFrame(updateWeekHeadCover);
+                requestAnimationFrame(() => scrollWeekViewToTop());
                 return;
             }
 
@@ -12746,8 +8338,7 @@ const PlanModule = (function () {
                 renderFreeformElements();
                 updatePeriodDisplay();
                 renderWeekGoals();
-                // The hours stay where they were: another week, the same time of day.
-                requestAnimationFrame(updateWeekHeadCover);
+                requestAnimationFrame(() => scrollWeekViewToTop());
                 return;
             }
 
@@ -12778,25 +8369,25 @@ const PlanModule = (function () {
 
             if (todayCol) {
                 // Scroll to put today's column at far left (like app's opening position)
-                scrollMonthsTo(todayMonth, todayYear, 'smooth', true);
+                const colLeft = todayCol.offsetLeft;
+                calendarContainer.scrollTo({ left: colLeft, behavior: 'smooth' });
             } else {
-                // Today's column not in DOM, re-render with past buffer and scroll to today
-                resetMonthsRangeToToday();
+                // Today's column not in DOM, re-render starting from today
+                startMonth = todayMonth;
+                startYear = todayYear;
                 renderCalendar();
                 renderFreeformElements();
-                scrollMonthsTo(todayMonth, todayYear, 'auto', true);
+                updatePeriodDisplay();
             }
         });
 
         // Update period display and handle infinite loading as user scrolls
-        lastMonthScrollLeft = calendarContainer.scrollLeft;
+        let lastScrollLeft = calendarContainer.scrollLeft;
 
         // Not passive: the week view takes the sideways scroll for itself.
         calendarContainer.addEventListener('wheel', onWeekWheel, { passive: false });
         calendarContainer.addEventListener('pointerdown', onWeekTouchStart, { passive: true });
         calendarContainer.addEventListener('pointermove', onWeekTouchMove, { passive: true });
-        // On the document: over a message or a menu it is not on a day before.
-        document.addEventListener('pointermove', noteLastPointer, { passive: true, capture: true });
         calendarContainer.addEventListener('pointerup', onWeekTouchEnd);
         calendarContainer.addEventListener('pointercancel', onWeekTouchEnd);
         setupDayDoubleClick();
@@ -12815,9 +8406,9 @@ const PlanModule = (function () {
 
                 // Only check for loading more months if horizontal scroll changed
                 const currentScrollLeft = calendarContainer.scrollLeft;
-                if (currentScrollLeft !== lastMonthScrollLeft) {
-                    console.log('[Plan] Horizontal scroll changed:', lastMonthScrollLeft, '->', currentScrollLeft);
-                    lastMonthScrollLeft = currentScrollLeft;
+                if (currentScrollLeft !== lastScrollLeft) {
+                    console.log('[Plan] Horizontal scroll changed:', lastScrollLeft, '->', currentScrollLeft);
+                    lastScrollLeft = currentScrollLeft;
                     checkAndLoadMoreMonths();
                 }
             }, 100);
@@ -12864,7 +8455,6 @@ const PlanModule = (function () {
 
         // Update grid template
         const colCount = grid.querySelectorAll('.plan-month-column').length;
-        monthsDrawn = colCount;
         grid.style.gridTemplateColumns = `repeat(${colCount}, 240px)`;
     }
 
@@ -12879,9 +8469,8 @@ const PlanModule = (function () {
 
         if (month < 0) { month = 11; year--; }
 
-        // Save current scroll position and width so prepending keeps the same month in place
+        // Save current scroll position
         const oldScrollLeft = calendarContainer.scrollLeft;
-        const oldScrollWidth = grid.scrollWidth;
 
         for (let i = 0; i < count; i++) {
             grid.insertBefore(createMonthColumn(month, year), grid.firstChild);
@@ -12891,13 +8480,11 @@ const PlanModule = (function () {
 
         // Update grid template
         const colCount = grid.querySelectorAll('.plan-month-column').length;
-        monthsDrawn = colCount;
         grid.style.gridTemplateColumns = `repeat(${colCount}, 240px)`;
 
         // Adjust scroll position to maintain visual position
-        const addedWidth = grid.scrollWidth - oldScrollWidth;
+        const addedWidth = COLUMN_WIDTH * count;
         calendarContainer.scrollLeft = oldScrollLeft + addedWidth;
-        lastMonthScrollLeft = calendarContainer.scrollLeft;
 
         // Re-render freeform elements since their screen positions have changed
         // With date-relative coordinates, lines will automatically render in correct positions
@@ -12969,6 +8556,43 @@ const PlanModule = (function () {
         document.addEventListener('keydown', onDayMenuKey, true);
         calendarContainer.addEventListener('scroll', closeDayMenu);
         menu.querySelector('button')?.focus();
+    }
+
+    // A small text box in the row over the hours of a day, for a note or a
+    // line made in the week view. Enter keeps it, Escape or a press elsewhere drops it.
+    function askInWeekRow(dateKey, placeholder, keep, initial = '') {
+        const row = container.querySelector(`.plan-week-allday-row[data-date-key="${dateKey}"]`);
+        if (!row) return;
+        closeWeekTextBoxes();
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'plan-week-inline-input';
+        input.placeholder = placeholder;
+        input.value = initial;
+        let done = false;
+        const finish = (save) => {
+            if (done) return;
+            done = true;
+            const text = input.value.trim();
+            input._wideCaretBar?.remove();
+            if (input.isConnected) input.remove();
+            // With a start value, no words means "take it away", and the caller decides.
+            if (save && (text || initial)) keep(text);
+            else syncWeekGoalGutterSpacer();
+        };
+        input.addEventListener('keydown', (event) => {
+            event.stopPropagation();
+            if (event.key === 'Enter') finish(true);
+            if (event.key === 'Escape') finish(false);
+        });
+        input.addEventListener('blur', () => finish(true));
+        ['mousedown', 'pointerdown', 'dblclick', 'click'].forEach((type) => {
+            input.addEventListener(type, (event) => event.stopPropagation());
+        });
+        row.appendChild(input);
+        syncWeekGoalGutterSpacer();
+        input.focus();
+        giveWideCaret(input);
     }
 
     // ------------------------------------------------------------------
@@ -13350,11 +8974,110 @@ const PlanModule = (function () {
         container.querySelectorAll('.plan-week-inline-input, .plan-week-block--writing').forEach((el) => el.remove());
     }
 
+    // A text box in the hours of a day, in the shape of the block it will be.
+    function askInWeekGrid(dateKey, startMinutes, endMinutes, placeholder, keep, initial = '', besideLine = false) {
+        const grid = container.querySelector(`.plan-week-time-grid[data-date-key="${dateKey}"]`);
+        if (!grid) return;
+        closeWeekTextBoxes();
+        const box = document.createElement('div');
+        box.className = 'plan-week-block plan-week-block--writing' + (besideLine ? ' plan-week-block--beside-line' : '');
+        box.style.top = `${weekMinutesToTop(startMinutes)}px`;
+        box.style.height = `${Math.max(weekMinutesToTop(endMinutes) - weekMinutesToTop(startMinutes), 26)}px`;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'plan-week-inline-input';
+        input.placeholder = placeholder;
+        input.value = initial;
+        box.appendChild(input);
+        let done = false;
+        const finish = (save) => {
+            if (done) return;
+            done = true;
+            const text = input.value.trim();
+            input._wideCaretBar?.remove();
+            if (box.isConnected) box.remove();
+            if (save && (text || initial)) keep(text);
+        };
+        input.addEventListener('keydown', (event) => {
+            event.stopPropagation();
+            if (event.key === 'Enter') finish(true);
+            if (event.key === 'Escape') finish(false);
+        });
+        input.addEventListener('blur', () => finish(true));
+        // A press in the box is for the box. A double click goes on to the day,
+        // which takes an empty box away and asks for a task.
+        ['mousedown', 'pointerdown', 'click'].forEach((type) => {
+            box.addEventListener(type, (event) => {
+                event.stopPropagation();
+                // A press on the box beside the words must not take the caret
+                // away: the box would go under the pointer, and the second
+                // click of a double click would find nothing to land on.
+                if (type === 'mousedown' && event.target !== input) event.preventDefault();
+            });
+        });
+        grid.appendChild(box);
+        input.focus();
+        giveWideCaret(input);
+    }
 
-    // In the week view, a click gives a caret to write a note, and a drag
-    // creates a calendar event: vertically down the hours for a timed event,
-    // or horizontally across days in the all-day row for a multi-day all-day
-    // event. Creating freeform lines is retired in the week view.
+    function addWeekNote(dateKey, text, startMinutes, endMinutes) {
+        pushHistory();
+        const note = { id: Date.now().toString(), text, dateKey, offsetX: 0, group: activeGroup };
+        if (Number.isFinite(startMinutes)) {
+            note.startMinutes = startMinutes;
+            note.endMinutes = endMinutes;
+            note.isAllDay = false;
+        }
+        freeformNotes.push(note);
+        saveData();
+        renderFreeformElements();
+    }
+
+    function addWeekLine(startDate, endDate, label) {
+        pushHistory();
+        freeformLines.push({
+            id: Date.now().toString(),
+            label,
+            startDate: startDate <= endDate ? startDate : endDate,
+            startOffsetX: 40,
+            endDate: startDate <= endDate ? endDate : startDate,
+            endOffsetX: 200,
+            color: null,
+            width: 8,
+            group: activeGroup,
+        });
+        saveData();
+        renderFreeformElements();
+    }
+
+    // A line down the hours of one day, from a drag in the week view. It has
+    // one day and its hours. The Months view shows it as a short line on that day.
+    function addWeekTimedLine(dateKey, startMinutes, endMinutes) {
+        pushHistory();
+        const line = {
+            id: Date.now().toString(),
+            label: '',
+            startDate: dateKey,
+            startOffsetX: 40,
+            endDate: dateKey,
+            endOffsetX: 200,
+            startMinutes,
+            endMinutes,
+            color: null,
+            width: 8,
+            group: activeGroup,
+        };
+        freeformLines.push(line);
+        saveData();
+        renderFreeformElements();
+        return line;
+    }
+
+    // The week view takes a press as the months view does: a click gives a
+    // caret to write a note, a drag draws a line. In the hours a drag goes down
+    // the day, and the line goes from its start to its end. In the rows over the
+    // hours a drag goes across the days. With a text box open, a press only
+    // puts the box away.
     function setupWeekPress() {
         calendarContainer.addEventListener('mousedown', (event) => {
             if (calendarViewMode !== 'week' || event.button !== 0 || isWeekGoalDragInProgress) return;
@@ -13372,7 +9095,7 @@ const PlanModule = (function () {
             if (container.querySelector('.plan-week-inline-input')) return;
             // A press elsewhere takes the mark and the menu away. The same
             // click then goes on to write where it was.
-            if (selectedElements.length > 0 || selectedCalendarEvent) deselectElement();
+            if (selectedElements.length > 0) deselectElement();
             const startDay = col.dataset.dateKey;
             const startTime = findWeekTimeDropTarget(pointerX(event), pointerY(event));
             const startX = pointerX(event);
@@ -13380,19 +9103,15 @@ const PlanModule = (function () {
             let drawing = false;
             let endMinutes = startTime ? startTime.minutes : null;
             let endDay = startDay;
-            let eventGhost = null;
+            let lineGhost = null;
 
-            // The days are shown as the event they will make: a bar in the
-            // All-day row, drawn again only when the last day changes.
-            let markedEnd = null;
             const markDays = (on) => {
-                const key = on ? endDay : null;
-                if (key === markedEnd) return;
-                markedEnd = key;
-                weekAllDayDrawing = on
-                    ? { start: startDay <= endDay ? startDay : endDay, end: startDay <= endDay ? endDay : startDay }
-                    : null;
-                drawWeekAllDay();
+                container.querySelectorAll('.plan-week-allday-row').forEach((row) => {
+                    const key = row.dataset.dateKey;
+                    const from = startDay <= endDay ? startDay : endDay;
+                    const to = startDay <= endDay ? endDay : startDay;
+                    row.classList.toggle('plan-week-allday-row--drawing', Boolean(on) && key >= from && key <= to);
+                });
             };
 
             const onMove = (moveEvent) => {
@@ -13401,34 +9120,28 @@ const PlanModule = (function () {
                 if (!drawing && Math.hypot(dx, dy) < 6) return;
                 drawing = true;
                 moveEvent.preventDefault();
-                if (!createEvent) return;
                 if (startTime) {
                     const range = weekGridRange();
                     const rect = rectOf(startTime.grid);
                     const at = snapWeekMinutes(range.start + ((pointerY(moveEvent) - rect.top) / WEEK_VIEW_HOUR_HEIGHT) * 60);
                     endMinutes = Math.min(Math.max(at, range.start), range.end);
                     const from = Math.min(startTime.minutes, endMinutes);
-                    const to = Math.min(
-                        Math.max(Math.max(startTime.minutes, endMinutes), from + WEEK_BLOCK_SHORTEST_MINUTES),
-                        range.end
-                    );
-                    if (!eventGhost) {
-                        eventGhost = document.createElement('div');
-                        eventGhost.className = 'plan-week-event-draft';
-                        // In the last new event's colour from the start (see lastNewEventColour).
-                        eventGhost.style.setProperty('--draft-color', lastNewEventColour());
-                        const titleEl = document.createElement('div');
-                        titleEl.className = 'plan-week-event-draft-title';
-                        titleEl.textContent = tx('New Event', 'Ny begivenhed');
-                        const label = document.createElement('div');
-                        label.className = 'plan-week-event-draft-hours';
-                        eventGhost.appendChild(titleEl);
-                        eventGhost.appendChild(label);
-                        startTime.grid.appendChild(eventGhost);
+                    const to = Math.max(Math.max(startTime.minutes, endMinutes), from + WEEK_BLOCK_SHORTEST_MINUTES);
+                    if (!lineGhost) {
+                        lineGhost = document.createElement('div');
+                        lineGhost.className = 'plan-week-line plan-week-line--drawing';
+                        const bar = document.createElement('div');
+                        bar.className = 'plan-week-line-bar vertical';
+                        bar.style.width = '8px';
+                        const hours = document.createElement('span');
+                        hours.className = 'plan-week-line-hours';
+                        lineGhost.appendChild(bar);
+                        lineGhost.appendChild(hours);
+                        startTime.grid.appendChild(lineGhost);
                     }
-                    eventGhost.style.top = `${weekMinutesToTop(from)}px`;
-                    eventGhost.style.height = `${Math.max(24, weekMinutesToTop(to) - weekMinutesToTop(from))}px`;
-                    eventGhost.querySelector('.plan-week-event-draft-hours').textContent = formatWeekBlockHours(from, to);
+                    lineGhost.style.top = `${weekMinutesToTop(from)}px`;
+                    lineGhost.style.height = `${weekMinutesToTop(to) - weekMinutesToTop(from)}px`;
+                    lineGhost.querySelector('.plan-week-line-hours').textContent = formatWeekBlockHours(from, to);
                 } else {
                     const under = findWeekDayRowTarget(pointerX(moveEvent), pointerY(moveEvent))
                         || findWeekTimeDropTarget(pointerX(moveEvent), pointerY(moveEvent));
@@ -13440,47 +9153,34 @@ const PlanModule = (function () {
             const onUp = () => {
                 document.removeEventListener('mousemove', onMove);
                 document.removeEventListener('mouseup', onUp);
-                const ghostRect = eventGhost ? eventGhost.getBoundingClientRect() : null;
-                eventGhost?.remove();
+                lineGhost?.remove();
                 markDays(false);
                 if (startTime && drawing) {
-                    if (!createEvent) return;
+                    // A drag: a line from its start to its end. Then a caret for its name,
+                    // which can stay empty.
                     const from = Math.min(startTime.minutes, endMinutes);
                     const to = Math.min(
                         Math.max(Math.max(startTime.minutes, endMinutes), from + WEEK_BLOCK_SHORTEST_MINUTES),
                         weekGridRange().end
                     );
-                    const colRect = rectOf(col);
-                    const top = rectOf(startTime.grid).top + weekMinutesToTop(from);
-                    const bottom = rectOf(startTime.grid).top + weekMinutesToTop(to);
-                    createEvent({
-                        dateKey: startDay,
-                        endDateKey: startDay,
-                        startMinutes: from,
-                        endMinutes: to,
-                        isAllDay: false,
-                        anchor: ghostRect
-                            ? { left: ghostRect.left, right: ghostRect.right, top: ghostRect.top, bottom: ghostRect.bottom }
-                            : { left: toScreen(colRect.left), right: toScreen(colRect.right), top: toScreen(top), bottom: toScreen(bottom) },
-                    });
+                    const line = addWeekTimedLine(startDay, from, to);
+                    askInWeekGrid(startDay, from, to, 'Name of the line…', (text) => {
+                        if (!text) return;
+                        line.label = text;
+                        saveData();
+                        renderFreeformElements();
+                    }, '', true);
+                } else if (startTime) {
+                    // A click: a caret at that time, as a click gives one in the Months view.
+                    const from = startTime.minutes;
+                    const to = Math.min(from + WEEK_NOTE_DEFAULT_MINUTES, weekGridRange().end);
+                    askInWeekGrid(startDay, from, to, '', (text) => addWeekNote(startDay, text, from, to));
                 } else if (drawing && endDay !== startDay) {
-                    if (!createEvent) return;
                     const first = startDay <= endDay ? startDay : endDay;
-                    const last = startDay <= endDay ? endDay : startDay;
-                    const rowEl = container.querySelector(`.plan-week-allday-row[data-date-key="${first}"]`) || col;
-                    const r = rowEl.getBoundingClientRect();
-                    createEvent({
-                        dateKey: first,
-                        endDateKey: last,
-                        startMinutes: null,
-                        endMinutes: null,
-                        isAllDay: true,
-                        anchor: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
-                    });
+                    askInWeekRow(first, 'Name of the line…', (text) => addWeekLine(startDay, endDay, text));
+                } else {
+                    askInWeekRow(startDay, '', (text) => addWeekNote(startDay, text));
                 }
-                // A click alone makes nothing. It used to start a note to
-                // type in, which confused people; the notes made so far
-                // stay, and can still be changed.
             };
 
             document.addEventListener('mousemove', onMove);
@@ -13492,7 +9192,8 @@ const PlanModule = (function () {
         const da = () => currentLanguage === 'da';
         const icon = (paths) => `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
         const ICON_TASK = icon('<circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>');
-        const ICON_EVENT = icon('<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>');
+        const ICON_NOTE = icon('<path d="M12 20h9"/><path d="M16.4 3.6a2 2 0 0 1 2.8 2.8L7.5 18.1 4 19l.9-3.5Z"/>');
+        const ICON_LINE = icon('<path d="M4 12h16"/><path d="M4 9v6"/><path d="M20 9v6"/>');
 
         calendarContainer.addEventListener('contextmenu', (event) => {
             const target = event.target;
@@ -13513,60 +9214,92 @@ const PlanModule = (function () {
                 const top = time
                     ? rectOf(time.grid).top + weekMinutesToTop(time.minutes)
                     : pointerY(event) - 10;
-                if (createEvent) {
-                    items.push({
-                        label: da() ? 'Tilføj begivenhed' : 'Add event',
-                        icon: ICON_EVENT,
-                        run: () => createEvent({
-                            dateKey,
-                            startMinutes: time ? time.minutes : null,
-                            anchor: { left: toScreen(colRect.left), right: toScreen(colRect.right), top: toScreen(top), bottom: toScreen(top + 22) },
-                        }),
-                    });
-                }
                 if (createTask) {
                     items.push({
                         label: da() ? 'Tilføj opgave' : 'Add task',
                         icon: ICON_TASK,
-                        run: () => (createEvent || createTask)({
+                        run: () => createTask({
                             dateKey,
                             startMinutes: time ? time.minutes : null,
-                            initialKind: 'todo',
                             anchor: { left: toScreen(colRect.left), right: toScreen(colRect.right), top: toScreen(top), bottom: toScreen(top + 22) },
                         }),
                     });
                 }
-                if (copiedEvent && copyEvent) items.push(pasteItem({ dateKey, startMinutes: time ? time.minutes : null }));
+                items.push({
+                    label: da() ? 'Tilføj note' : 'Add note',
+                    icon: ICON_NOTE,
+                    run: () => {
+                        // At the time of the click when it was in the hours, else in the day's row.
+                        if (time) {
+                            const to = Math.min(time.minutes + WEEK_NOTE_DEFAULT_MINUTES, weekGridRange().end);
+                            askInWeekGrid(dateKey, time.minutes, to, 'Note…', (text) => addWeekNote(dateKey, text, time.minutes, to));
+                        } else {
+                            askInWeekRow(dateKey, 'Note…', (text) => addWeekNote(dateKey, text));
+                        }
+                    },
+                });
+                items.push({
+                    label: da() ? 'Tegn en linje' : 'Draw a line',
+                    icon: ICON_LINE,
+                    run: () => askInWeekRow(dateKey, da() ? 'Linjens navn…' : 'Name of the line…', (text) => addWeekLine(dateKey, dateKey, text)),
+                });
             } else {
                 const under = document.elementsFromPoint(event.clientX, event.clientY);
                 const row = under.map((el) => el.closest && el.closest('.plan-day-row')).find(Boolean);
                 if (!row || !row.dataset.dateKey) return;
                 const dateKey = row.dataset.dateKey;
-                const area = rectOf(row.querySelector('.plan-note-area') || row);
-                if (createEvent) {
-                    items.push({
-                        label: da() ? 'Tilføj begivenhed' : 'Add event',
-                        icon: ICON_EVENT,
-                        run: () => createEvent({
-                            dateKey,
-                            startMinutes: null,
-                            anchor: { left: toScreen(area.left), right: toScreen(area.right), top: toScreen(area.top), bottom: toScreen(area.bottom) },
-                        }),
-                    });
-                }
+                const canvasRect = rectOf(canvasLayer);
+                const at = { x: pointerX(event) - canvasRect.left, y: pointerY(event) - canvasRect.top };
                 if (createTask) {
+                    const area = rectOf(row.querySelector('.plan-note-area') || row);
                     items.push({
                         label: da() ? 'Tilføj opgave' : 'Add task',
                         icon: ICON_TASK,
-                        run: () => (createEvent || createTask)({
+                        run: () => createTask({
                             dateKey,
                             startMinutes: null,
-                            initialKind: 'todo',
                             anchor: { left: toScreen(area.left), right: toScreen(area.right), top: toScreen(area.top), bottom: toScreen(area.bottom) },
                         }),
                     });
                 }
-                if (copiedEvent && copyEvent) items.push(pasteItem({ dateKey, startMinutes: null, inMonths: true }));
+                items.push({
+                    label: da() ? 'Tilføj note' : 'Add note',
+                    icon: ICON_NOTE,
+                    run: () => {
+                        const snapped = findClosestDateRowPosition(at.x, at.y);
+                        createFreeformInput(snapped.x, snapped.y, snapped.dateKey, snapped.offsetX);
+                    },
+                });
+                items.push({
+                    label: da() ? 'Tegn en linje' : 'Draw a line',
+                    icon: ICON_LINE,
+                    run: () => {
+                        // A line on this day, of a length that is easy to take hold
+                        // of. It is selected, so its ends, its colour and its name
+                        // are there to change, as after a drag.
+                        const snapped = findClosestDateRowPosition(at.x, at.y);
+                        pushHistory();
+                        const line = {
+                            id: Date.now().toString(),
+                            startDate: snapped.dateKey || dateKey,
+                            startOffsetX: snapped.offsetX || 0,
+                            endDate: snapped.dateKey || dateKey,
+                            endOffsetX: (snapped.offsetX || 0) + 110,
+                            color: null,
+                            width: 8,
+                            group: activeGroup,
+                        };
+                        freeformLines.push(line);
+                        saveData();
+                        renderFreeformElements();
+                        // After this click is over: a click on the page takes a
+                        // selection away, and the click on the menu is still going.
+                        setTimeout(() => {
+                            const lineEl = canvasLayer.querySelector(`.plan-note-line-container[data-line-id="${line.id}"]`);
+                            if (lineEl) showLineEditor(line.id, lineEl);
+                        }, 0);
+                    },
+                });
             }
             if (!items.length) return;
             event.preventDefault();
@@ -13584,8 +9317,7 @@ const PlanModule = (function () {
     // note, a highlight, a task, a goal, an event) is that thing's own.
     function setupDayDoubleClick() {
         calendarContainer.addEventListener('dblclick', (event) => {
-            const openNew = createEvent || createTask;
-            if (!openNew) return;
+            if (!createTask) return;
             const target = event.target;
             if (!target || !target.closest) return;
             if (target.closest(
@@ -13607,12 +9339,9 @@ const PlanModule = (function () {
                     ? rectOf(time.grid).top + weekMinutesToTop(time.minutes)
                     : pointerY(event) - 10;
                 event.preventDefault();
-                openNew({
+                createTask({
                     dateKey: col.dataset.dateKey,
                     startMinutes: time ? time.minutes : null,
-                    isAllDay: !time,
-                    // The Due row is the to-dos', as its "+ Add a task" is.
-                    initialKind: target.closest('.plan-week-allday-row') ? 'todo' : 'event',
                     anchor: { left: toScreen(colRect.left), right: toScreen(colRect.right), top: toScreen(top), bottom: toScreen(top + 22) },
                 });
                 return;
@@ -13633,21 +9362,12 @@ const PlanModule = (function () {
             }
             const area = rectOf(row.querySelector('.plan-note-area') || row);
             event.preventDefault();
-            openNew({
+            createTask({
                 dateKey: row.dataset.dateKey,
                 startMinutes: null,
-                initialKind: 'event',
                 anchor: { left: toScreen(area.left), right: toScreen(area.right), top: toScreen(area.top), bottom: toScreen(area.bottom) },
             });
         });
-    }
-
-    /** The day of the Months view under a point of the window, or null. */
-    function monthDayKeyAt(clientX, clientY) {
-        const row = document.elementsFromPoint(clientX, clientY)
-            .map(el => el.closest && el.closest('.plan-day-row'))
-            .find(Boolean);
-        return row && row.dataset.dateKey ? row.dataset.dateKey : null;
     }
 
     function setupCanvasInteraction() {
@@ -13678,9 +9398,6 @@ const PlanModule = (function () {
                 deselectElement();
                 return;
             }
-            // A selected calendar event loses its mark here, as in the week
-            // view; the press goes on. Only Escape took the mark off before.
-            if (selectedCalendarEvent) clearSelectedCalendarEvent();
 
             // The week view shows the days by the hour, and it has no day rows
             // to pin a note or a highlight to. A drag there made a grey bar that
@@ -13691,60 +9408,85 @@ const PlanModule = (function () {
             // A note is being written. This press ends it (the box keeps its
             // words when it loses the caret), and that is all the press does:
             // it must not start a second note where it landed.
+            const wasWritingNote = Boolean(canvasLayer.querySelector('.plan-note-input-inline'));
 
+            // Get fresh rect at mousedown time
+            const getRect = () => rectOf(canvasLayer);
+            const initialRect = getRect();
+            // canvasLayer scrolls with content, so its getBoundingClientRect() already 
+            // accounts for scroll position. No need to add scrollTop/scrollLeft.
+            const startX = pointerX(e) - initialRect.left;
+            const startY = pointerY(e) - initialRect.top;
             let isDragging = false;
 
-            // A drag over days makes an event for the whole of those days
-            // (with a host that makes events). The days are marked as the
-            // pointer goes. Lines are no longer drawn: a line was not an
-            // event, and readers took it for one.
-            const startDay = createEvent ? monthDayKeyAt(e.clientX, e.clientY) : null;
-            if (startDay) {
-                let endDay = startDay;
-                // The days are shown as the event they will make: one bar.
-                const markSpan = (on) => {
-                    const first = startDay <= endDay ? startDay : endDay;
-                    const last = startDay <= endDay ? endDay : startDay;
-                    if (!on) {
-                        drawMonthDraftSpan(null);
-                        return;
-                    }
-                    // The colour of the calendar new events go to, as in
-                    // the week view: not green first and the calendar's after.
-                    drawMonthDraftSpan(first, last, tx('New Event', 'Ny begivenhed'),
-                        lastNewEventColour());
-                };
-                const spanMove = ev => {
-                    if (!isDragging && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 6) return;
+            const tempLine = document.createElement('div');
+            tempLine.className = 'plan-note-line temp';
+            tempLine.style.left = startX + 'px';
+            tempLine.style.top = startY + 'px';
+            tempLine.style.width = '0';
+            canvasLayer.appendChild(tempLine);
+
+            const move = ev => {
+                // Get fresh rect in case window was resized
+                const rect = getRect();
+                // No scroll offset needed - rect already reflects scroll
+                const x = pointerX(ev) - rect.left;
+                const y = pointerY(ev) - rect.top;
+                const dx = x - startX, dy = y - startY;
+                const len = Math.sqrt(dx * dx + dy * dy);
+                if (len > 5) {
                     isDragging = true;
-                    endDay = monthDayKeyAt(ev.clientX, ev.clientY) || endDay;
-                    markSpan(true);
-                };
-                const spanUp = () => {
-                    document.removeEventListener('mousemove', spanMove);
-                    document.removeEventListener('mouseup', spanUp);
-                    markSpan(false);
-                    if (isDragging) {
-                        const first = startDay <= endDay ? startDay : endDay;
-                        const last = startDay <= endDay ? endDay : startDay;
-                        const lastRow = container.querySelector(`.plan-day-row[data-date-key="${last}"]`);
-                        const area = lastRow ? (lastRow.querySelector('.plan-note-area') || lastRow).getBoundingClientRect() : null;
-                        createEvent({
-                            dateKey: first,
-                            endDateKey: last,
-                            startMinutes: null,
-                            endMinutes: null,
-                            isAllDay: true,
-                            anchor: area
-                                ? { left: area.left, right: area.right, top: area.top, bottom: area.bottom }
-                                : { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY },
-                        });
-                    }
-                    // A click alone makes no note any more (see the week).
-                };
-                document.addEventListener('mousemove', spanMove);
-                document.addEventListener('mouseup', spanUp);
-            }
+                    tempLine.style.width = len + 'px';
+                    tempLine.style.transform = `rotate(${Math.atan2(dy, dx) * 180 / Math.PI}deg)`;
+                    tempLine.style.transformOrigin = '0 50%';
+                }
+            };
+
+            const up = ev => {
+                document.removeEventListener('mousemove', move);
+                document.removeEventListener('mouseup', up);
+                tempLine.remove();
+
+                // Get fresh rect for final coordinates
+                const rect = getRect();
+                // No scroll offset needed - rect already reflects scroll
+                const endX = pointerX(ev) - rect.left;
+                const endY = pointerY(ev) - rect.top;
+
+                if (isDragging && Math.sqrt((endX - startX) ** 2 + (endY - startY) ** 2) > 10) {
+                    pushHistory();
+
+                    // Convert pixel coords to date-relative coords for stable storage
+                    const startCoords = screenToDateCoords(startX, startY);
+                    const endCoords = screenToDateCoords(endX, endY);
+
+                    const line = {
+                        id: Date.now().toString(),
+                        // New date-relative format
+                        startDate: startCoords.dateKey,
+                        startOffsetX: startCoords.offsetX,
+                        endDate: endCoords.dateKey,
+                        endOffsetX: endCoords.offsetX,
+                        color: null, // Let CSS control color for dark/light mode support
+                        width: 8,
+                        group: activeGroup
+                    };
+
+                    console.log('[Plan] New line created with date coords:', line);
+                    freeformLines.push(line);
+                    saveData();
+                    canvasLayer.appendChild(createLine(line));
+                } else if (wasWritingNote) {
+                    // The press only put the note box away.
+                } else {
+                    // Show input for new note
+                    const snapped = findClosestDateRowPosition(startX, startY);
+                    createFreeformInput(snapped.x, snapped.y, snapped.dateKey, snapped.offsetX);
+                }
+            };
+
+            document.addEventListener('mousemove', move);
+            document.addEventListener('mouseup', up);
         });
     }
 
@@ -13753,15 +9495,6 @@ const PlanModule = (function () {
 
         // Calendar sync buttons
         const calendarAddBtn = container.querySelector('.plan-calendar-add-btn');
-        const calendarSyncBtn = container.querySelector('.plan-calendar-sync-btn');
-        if (calendarSyncBtn) {
-            calendarSyncBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                // Asked for by hand: the feed is asked even if it told us to
-                // wait — see the 429 wait in calendar-sync.js.
-                void syncAllCalendars({ force: true });
-            });
-        }
         const calendarPopover = container.querySelector('.plan-calendar-popover');
         const calendarList = container.querySelector('.plan-calendar-list');
         const calendarPicker = container.querySelector('.plan-calendar-picker');
@@ -13849,78 +9582,9 @@ const PlanModule = (function () {
 
         /** What a calendar's row says underneath its name. */
         function calendarItemDetail(cal) {
-            if (calendarErrors[cal.id] && calendarNeedsSignIn(cal)) {
-                return tx(`Google needs ${cal.accountEmail || 'this account'} to sign in again.`,
-                    `Google skal have ${cal.accountEmail || 'denne konto'} til at logge ind igen.`);
-            }
             if (calendarErrors[cal.id]) return calendarErrors[cal.id];
             if (cal.kind === 'google') return cal.accountEmail || '';
             return cal.url ? cal.url.substring(0, 40) + '...' : '';
-        }
-
-        /*
-          A Google calendar that cannot be read because its account is no
-          longer signed in: its row says so and has a button to sign in
-          again. A calendar kept on this Mac signs in here; a team calendar
-          signs in on the Planner, in the browser (onReconnectGoogleAccount).
-        */
-        function calendarNeedsSignIn(cal) {
-            const problem = calendarErrors[cal.id];
-            if (!problem || cal.kind !== 'google') return false;
-            return /not connected|connect google|sign in|invalid_grant|unauthor|expired|revoked|401/i.test(problem);
-        }
-
-        function calendarSignInAction(cal) {
-            if (!calendarNeedsSignIn(cal)) return null;
-            if (cal.private === true) return connectGoogleCalendar ? () => connectGoogleCalendar() : null;
-            if (reconnectGoogleAccount && cal.accountEmail) return () => reconnectGoogleAccount(cal.accountEmail);
-            return null;
-        }
-
-        function calendarSignInButton(cal) {
-            const run = calendarSignInAction(cal);
-            if (!run) return null;
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'plan-calendar-signin-btn';
-            const idle = tx('Sign in to Google again', 'Log ind på Google igen');
-            button.textContent = idle;
-            button.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                button.disabled = true;
-                button.textContent = cal.private === true
-                    ? tx('Opening Google…', 'Åbner Google…')
-                    : tx('Finish in your browser…', 'Gør det færdigt i din browser…');
-                try {
-                    await run();
-                    if (cal.private === true) {
-                        if (syncCalendarsNow) await syncCalendarsNow();
-                        return;
-                    }
-                    // The sign-in ends in the browser: read the calendars
-                    // again when the reader comes back to this window.
-                    const again = () => {
-                        window.removeEventListener('focus', again);
-                        if (syncCalendarsNow) syncCalendarsNow();
-                    };
-                    window.addEventListener('focus', again);
-                } catch (err) {
-                    console.warn('[Plan] Google sign-in failed:', err);
-                    button.disabled = false;
-                    button.textContent = idle;
-                    // Said under the button: a press that did nothing
-                    // looked broken.
-                    let note = button.nextElementSibling;
-                    if (!note || !note.classList.contains('plan-calendar-signin-error')) {
-                        note = document.createElement('div');
-                        note.className = 'plan-calendar-signin-error';
-                        button.after(note);
-                    }
-                    const why = err && err.message ? err.message : String(err || '');
-                    note.textContent = tx(`Could not sign in: ${why}`, `Kunne ikke logge ind: ${why}`);
-                }
-            });
-            return button;
         }
 
         function removeCalendar(id) {
@@ -13972,7 +9636,7 @@ const PlanModule = (function () {
             toggle.setAttribute('role', 'switch');
             toggle.setAttribute('aria-checked', String(on));
             toggle.setAttribute('aria-label', source.name);
-            toggle.title = on ? tx('Hide from the calendar', 'Skjul i kalenderen') : tx('Show on the calendar', 'Vis i kalenderen');
+            toggle.title = on ? 'Hide from the calendar' : 'Show on the calendar';
             toggle.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const next = source.shown === false;
@@ -14027,16 +9691,8 @@ const PlanModule = (function () {
             const group = document.createElement('div');
             group.className = 'plan-calendar-show-group';
             const options = [
-                {
-                    words: tx('Marked only', 'Kun markerede'),
-                    showAll: false,
-                    title: tx('Only events whose description starts with dh-to-do', 'Kun begivenheder, hvis beskrivelse starter med dh-to-do'),
-                },
-                {
-                    words: tx('All events', 'Alle begivenheder'),
-                    showAll: true,
-                    title: tx('Every event in this calendar', 'Alle begivenheder i denne kalender'),
-                },
+                { words: 'Marked only', showAll: false, title: 'Only events whose description starts with dh-to-do' },
+                { words: 'All events', showAll: true, title: 'Every event in this calendar' },
             ];
             const buttons = options.map(option => {
                 const button = document.createElement('button');
@@ -14062,7 +9718,7 @@ const PlanModule = (function () {
         /** Marked only, or everything the calendar holds, per view. */
         function calendarShowRow(cal) {
             const box = document.createElement('div');
-            for (const [view, words] of [['months', tx('Months', 'Måneder')], ['week', tx('Week', 'Uge')]]) {
+            for (const [view, words] of [['months', 'Months'], ['week', 'Week']]) {
                 const row = document.createElement('div');
                 row.className = 'plan-calendar-item-show';
                 const label = document.createElement('span');
@@ -14074,51 +9730,21 @@ const PlanModule = (function () {
             return box;
         }
 
-        /**
-         * Whose calendar this is: it shows when that person is picked in
-         * Me | Everyone, and "Everyone" here means it always shows. The
-         * guess from the addresses is what is picked until one is set.
-         */
-        function calendarOwnerRow(cal) {
-            const row = document.createElement('div');
-            row.className = 'plan-calendar-item-show plan-calendar-item-owner';
-            const label = document.createElement('span');
-            label.className = 'plan-calendar-item-show-label';
-            label.textContent = tx('Belongs to', 'Tilhører');
-            const select = document.createElement('select');
-            select.className = 'plan-calendar-owner-select';
-            select.setAttribute('aria-label', label.textContent);
-            select.title = tx(
-                'On "Me", only your own calendars and the ones of everyone show.',
-                'På "Mig" vises kun dine egne kalendere og dem, der er alles.',
-            );
-            const add = (value, words) => {
-                const option = document.createElement('option');
-                option.value = value;
-                option.textContent = words;
-                select.appendChild(option);
-            };
-            add('none', tx('Everyone (always shown)', 'Alle (vises altid)'));
-            goalPeople.forEach((person) => add(person.id, person.name));
-            select.value = calendarOwnerId(cal) || 'none';
-            ['click', 'pointerdown', 'mousedown'].forEach((type) =>
-                select.addEventListener(type, (e) => e.stopPropagation()));
-            select.addEventListener('change', () => {
-                cal.ownerId = select.value;
-                localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
-                saveData();
-                renderFreeformElements();
+        /** A square of the calendar's colour, which brings the palette out. */
+        function calendarSwatch(cal) {
+            const swatch = document.createElement('button');
+            swatch.type = 'button';
+            swatch.className = 'plan-calendar-item-swatch';
+            swatch.style.background = cal.fontColor || '#7da9c8';
+            swatch.title = 'Change the colour';
+            swatch.addEventListener('click', (e) => {
+                e.stopPropagation();
+                // A second press puts the colours away, the way the first
+                // brought them out.
+                openColourFor = openColourFor === cal.id ? null : cal.id;
+                renderCalendarList();
             });
-            row.append(label, select);
-            return row;
-        }
-
-        /** Dark or light ink, the one that reads on this colour. */
-        function inkOn(hex) {
-            const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex));
-            if (!m) return '#1e2d3e';
-            const [r, g, b] = m.slice(1).map((part) => parseInt(part, 16));
-            return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#1e2d3e' : '#ffffff';
+            return swatch;
         }
 
         /** The palette under a calendar, when its square has been pressed. */
@@ -14127,22 +9753,14 @@ const PlanModule = (function () {
             row.className = 'plan-calendar-item-colours';
             const label = document.createElement('span');
             label.className = 'plan-calendar-item-colours-label';
-            label.textContent = tx('Colour', 'Farve');
+            label.textContent = 'Colour';
             row.appendChild(label);
-            const now = String(cal.fontColor || CALENDAR_DEFAULT_COLOUR).toLowerCase();
-            let isPreset = false;
-            for (const [colour, name] of CALENDAR_COLOURS) {
+            for (const colour of CALENDAR_PALETTE) {
                 const dot = document.createElement('button');
                 dot.type = 'button';
                 dot.className = 'plan-calendar-colour-choice';
-                dot.title = name;
-                if (now === colour.toLowerCase()) {
-                    dot.classList.add('is-on');
-                    isPreset = true;
-                }
-                // As the events show it (eventTint), so the dot is the
-                // colour the reader gets.
-                dot.style.background = eventTint(colour);
+                if ((cal.fontColor || '#7da9c8') === colour) dot.classList.add('is-on');
+                dot.style.background = colour;
                 dot.addEventListener('click', (e) => {
                     e.stopPropagation();
                     setCalendarColour(cal, colour);
@@ -14150,37 +9768,6 @@ const PlanModule = (function () {
                 });
                 row.appendChild(dot);
             }
-            // Any other colour, as the Blocker has it: a "+" that opens the
-            // system's colour box. A colour that is not one of the eight
-            // (also one saved before they were) shows here, as the one set.
-            const custom = document.createElement('label');
-            custom.className = 'plan-calendar-colour-choice plan-calendar-colour-custom';
-            custom.title = tx('Custom colour', 'Egen farve');
-            const plus = document.createElement('span');
-            plus.className = 'plan-calendar-colour-plus';
-            plus.textContent = '+';
-            plus.setAttribute('aria-hidden', 'true');
-            const input = document.createElement('input');
-            input.type = 'color';
-            input.setAttribute('aria-label', custom.title);
-            input.value = isPreset ? CALENDAR_CUSTOM_START : now;
-            const showCustom = (colour) => {
-                custom.classList.add('is-on');
-                custom.style.background = eventTint(colour);
-                custom.style.setProperty('--ink', inkOn(colour));
-            };
-            if (!isPreset) showCustom(now);
-            custom.addEventListener('click', (e) => e.stopPropagation());
-            // While the colour box is open, only this row changes: a new
-            // draw of the list would take the box away under the pointer.
-            input.addEventListener('input', () => {
-                row.querySelectorAll('.plan-calendar-colour-choice.is-on').forEach((el) => el.classList.remove('is-on'));
-                showCustom(input.value);
-                setCalendarColour(cal, input.value);
-            });
-            input.addEventListener('change', () => renderCalendarList());
-            custom.append(plus, input);
-            row.appendChild(custom);
             return row;
         }
 
@@ -14202,240 +9789,62 @@ const PlanModule = (function () {
                 const empty = document.createElement('div');
                 empty.className = 'plan-calendar-empty';
                 empty.textContent = listCalendarChoices
-                    ? tx('No calendars yet. Pick one below.', 'Ingen kalendere endnu. Vælg en nedenfor.')
-                    : tx('No calendars added yet', 'Ingen kalendere tilføjet endnu');
+                    ? 'No calendars yet. Pick one above.'
+                    : 'No calendars added yet';
                 calendarList.appendChild(empty);
                 return;
             }
             // Built as elements, not as text: a calendar's name and the
             // address of its account come from elsewhere, and are shown, not
             // run.
-            //
-            // As in Apple's Calendar: the calendars under their account, each
-            // with a box of its colour that shows or hides it. A press on the
-            // row opens its settings under it: its colour, which events show,
-            // and Remove.
-            //
-            // One heading for each account, in the order of their first
-            // calendar; a drag changes the order inside an account.
-            const groups = new Map();
             for (const cal of calendars) {
-                const group = cal.kind === 'google' ? (cal.accountEmail || '') : tx('Other calendars', 'Andre kalendere');
-                if (!groups.has(group)) groups.set(group, []);
-                groups.get(group).push(cal);
-            }
-            const accounts = [];
-            for (const [group, members] of groups) {
-                const account = document.createElement('div');
-                account.className = 'plan-calendar-account';
-                account.dataset.sortKey = group;
-                const head = document.createElement('div');
-                head.className = 'plan-calendar-group';
-                head.textContent = group;
-                head.title = tx('Drag to move this account', 'Træk for at flytte denne konto');
-                account.appendChild(head);
-                const rows = members.map(cal => calendarRow(cal));
-                rows.forEach(row => account.appendChild(row));
-                makeSortable(rows, reorderCalendars);
-                calendarList.appendChild(account);
-                accounts.push(account);
-            }
-            // An account moves with its calendars, by its heading.
-            makeSortable(accounts, order => {
-                const next = order.flatMap(group => groups.get(group) || []);
-                calendars.splice(0, calendars.length, ...next);
-                saveCalendarOrder();
-            }, '.plan-calendar-group');
-        }
+                const item = document.createElement('div');
+                item.className = 'plan-calendar-item';
+                item.dataset.id = cal.id;
 
-        /** Put the calendars of one account in the order given. */
-        function reorderCalendars(ids) {
-            const byId = new Map(calendars.map(c => [c.id, c]));
-            const moved = new Set(ids);
-            let next = 0;
-            const order = calendars.map(c => (moved.has(c.id) ? byId.get(ids[next++]) : c));
-            calendars.splice(0, calendars.length, ...order);
-            saveCalendarOrder();
-        }
+                const top = document.createElement('div');
+                top.className = 'plan-calendar-item-top';
 
-        function saveCalendarOrder() {
-            localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
-            renderCalendarList();
-            renderCalendarToggles();
-            renderFreeformElements();
-        }
-
-        /** A calendar's row in the list, with its settings when open. */
-        function calendarRow(cal) {
-            const open = openColourFor === cal.id;
-            const item = document.createElement('div');
-            item.className = 'plan-calendar-item' + (open ? ' is-open' : '') +
-                (cal.visible === false ? ' is-off' : '');
-            item.dataset.id = cal.id;
-            item.dataset.sortKey = cal.id;
-
-            const top = document.createElement('div');
-            top.className = 'plan-calendar-item-top';
-
-            const box = document.createElement('button');
-            box.type = 'button';
-            box.className = 'plan-calendar-item-check';
-            box.style.setProperty('--cal', eventTint(cal.fontColor || CALENDAR_DEFAULT_COLOUR));
-            box.setAttribute('role', 'checkbox');
-            box.setAttribute('aria-checked', String(cal.visible !== false));
-            box.title = cal.visible === false ? tx('Show', 'Vis') : tx('Hide', 'Skjul');
-            box.setAttribute('aria-label', `${box.title} ${cal.name || ''}`);
-            box.addEventListener('click', (e) => {
-                e.stopPropagation();
-                toggleCalendarShown(cal);
-            });
-
-            const info = document.createElement('div');
-            info.className = 'plan-calendar-item-info';
-            const name = document.createElement('span');
-            name.className = 'plan-calendar-item-name';
-            name.textContent = `${cal.emoji ? `${cal.emoji} ` : ''}${cal.name || tx('Unnamed', 'Uden navn')}`;
-            info.appendChild(name);
-            const problem = Boolean(calendarErrors[cal.id]);
-            // Under the name only what the account's heading does not say.
-            const detailWords = problem || cal.kind !== 'google' ? calendarItemDetail(cal) : '';
-            const detail = document.createElement('span');
-            detail.className = 'plan-calendar-item-url' + (problem ? ' plan-calendar-item-problem' : '');
-            detail.textContent = detailWords;
-            if (detailWords) info.appendChild(detail);
-
-            const more = document.createElement('span');
-            more.className = 'plan-calendar-item-more';
-            more.setAttribute('aria-hidden', 'true');
-            more.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"></polyline></svg>';
-
-            top.append(box, info, more);
-            top.tabIndex = 0;
-            top.setAttribute('role', 'button');
-            top.setAttribute('aria-expanded', String(open));
-            top.title = tx('Settings for this calendar', 'Indstillinger for denne kalender');
-            const flip = () => {
-                openColourFor = open ? null : cal.id;
-                renderCalendarList();
-            };
-            top.addEventListener('click', (e) => {
-                e.stopPropagation();
-                flip();
-            });
-            top.addEventListener('keydown', (e) => {
-                if (e.key !== 'Enter' && e.key !== ' ') return;
-                e.preventDefault();
-                flip();
-            });
-            item.appendChild(top);
-            const signIn = calendarSignInButton(cal);
-            if (signIn) {
-                detail.classList.add('is-full');
-                item.appendChild(signIn);
-            }
-            if (open) item.appendChild(calendarSettings(cal));
-            return item;
-        }
-
-        /** Show or hide a calendar on the board. */
-        function toggleCalendarShown(cal) {
-            const live = liveCalendar(cal);
-            live.visible = live.visible === false;
-            localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
-            renderFreeformElements();
-            renderCalendarToggles();
-            renderCalendarList();
-        }
-
-        /** A calendar's settings, under its row: name, colour, which events, Remove. */
-        function calendarSettings(cal) {
-            const box = document.createElement('div');
-            box.className = 'plan-calendar-item-settings';
-
-            const nameRow = document.createElement('div');
-            nameRow.className = 'plan-calendar-item-show';
-            const nameLabel = document.createElement('span');
-            nameLabel.className = 'plan-calendar-item-show-label';
-            nameLabel.textContent = tx('Name', 'Navn');
-            const name = document.createElement('span');
-            name.className = 'plan-calendar-item-name is-renamable';
-            name.textContent = cal.name || tx('Unnamed', 'Uden navn');
-            name.title = tx('Click to rename', 'Klik for at omdøbe');
-            name.tabIndex = 0;
-            name.addEventListener('click', (e) => {
-                e.stopPropagation();
-                renameCalendar(name, cal);
-            });
-            name.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' && !name.isContentEditable) {
-                    e.preventDefault();
+                const info = document.createElement('div');
+                info.className = 'plan-calendar-item-info';
+                const name = document.createElement('span');
+                name.className = 'plan-calendar-item-name is-renamable';
+                name.textContent = cal.name || 'Unnamed';
+                name.title = 'Click to rename';
+                name.tabIndex = 0;
+                name.addEventListener('click', (e) => {
+                    e.stopPropagation();
                     renameCalendar(name, cal);
-                }
-            });
-            nameRow.append(nameLabel, name);
-            box.appendChild(nameRow);
+                });
+                name.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' && !name.isContentEditable) {
+                        e.preventDefault();
+                        renameCalendar(name, cal);
+                    }
+                });
+                const detail = document.createElement('span');
+                detail.className = 'plan-calendar-item-url';
+                if (calendarErrors[cal.id]) detail.classList.add('plan-calendar-item-problem');
+                detail.textContent = calendarItemDetail(cal);
+                info.append(name, detail);
 
-            box.appendChild(calendarColourRow(cal));
-            // Only on a board with people: the Calendar app alone has none.
-            if (goalPeople.length) box.appendChild(calendarOwnerRow(cal));
-            box.appendChild(calendarShowRow(cal));
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'plan-calendar-item-delete';
+                remove.textContent = 'Remove';
+                remove.title = 'Take this calendar off the board';
+                remove.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    removeCalendar(cal.id);
+                });
 
-            // What Marked means, right under the choice it explains.
-            const note = document.createElement('p');
-            note.className = 'plan-calendar-item-note';
-            note.textContent = tx(
-                'Marked shows only events whose description starts with DH-TO-DO (REDD-DO also works). Use it to keep busy calendars calm.',
-                'Kun markerede viser kun begivenheder, hvis beskrivelse starter med DH-TO-DO (REDD-DO virker også). Brug det til at holde travle kalendere rolige.',
-            );
-            box.appendChild(note);
-            if (cal.kind === 'google') box.appendChild(calendarPrivateRow(cal));
-
-            const remove = document.createElement('button');
-            remove.type = 'button';
-            remove.className = 'plan-calendar-item-delete';
-            remove.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
-            remove.appendChild(document.createTextNode(tx('Remove', 'Fjern')));
-            remove.title = tx('Take this calendar off the board', 'Fjern denne kalender fra tavlen');
-            remove.addEventListener('click', (e) => {
-                e.stopPropagation();
-                removeCalendar(cal.id);
-            });
-            box.appendChild(remove);
-            return box;
-        }
-
-        /** "New events are private": what the event form starts with on this calendar. */
-        function calendarPrivateRow(cal) {
-            const row = document.createElement('div');
-            row.className = 'plan-calendar-item-private';
-            const words = document.createElement('div');
-            const label = document.createElement('span');
-            label.className = 'plan-calendar-item-private-label';
-            label.textContent = tx('New events are private', 'Nye begivenheder er private');
-            const note = document.createElement('p');
-            note.className = 'plan-calendar-item-note';
-            note.textContent = tx(
-                'People you share this calendar with see only that you are busy. You can change it for each event. Events that are here already stay as they are.',
-                'Personer, du deler kalenderen med, ser kun, at du er optaget. Du kan ændre det for hver begivenhed. Begivenheder, der er her i forvejen, forbliver, som de er.',
-            );
-            words.append(label, note);
-            const on = cal.newEventsPrivate === true;
-            const toggle = document.createElement('button');
-            toggle.type = 'button';
-            toggle.className = 'plan-calendar-switch' + (on ? ' is-on' : '');
-            toggle.setAttribute('role', 'switch');
-            toggle.setAttribute('aria-checked', String(on));
-            toggle.setAttribute('aria-label', label.textContent);
-            toggle.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const live = liveCalendar(cal);
-                if (live.newEventsPrivate === true) delete live.newEventsPrivate;
-                else live.newEventsPrivate = true;
-                localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
-                renderCalendarList();
-            });
-            row.append(words, toggle);
-            return row;
+                // Shown or hidden is set from the Calendars list in the toolbar.
+                top.append(calendarSwatch(cal), info, remove);
+                item.appendChild(top);
+                if (openColourFor === cal.id) item.appendChild(calendarColourRow(cal));
+                item.appendChild(calendarShowRow(cal));
+                calendarList.appendChild(item);
+            }
         }
 
         /**
@@ -14458,7 +9867,7 @@ const PlanModule = (function () {
                     nameEl.blur();
                 } else if (ke.key === 'Escape') {
                     ke.stopPropagation();
-                    nameEl.textContent = liveCalendar(cal).name || tx('Unnamed', 'Uden navn');
+                    nameEl.textContent = liveCalendar(cal).name || 'Unnamed';
                     nameEl.blur();
                 }
             };
@@ -14473,7 +9882,7 @@ const PlanModule = (function () {
                     localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
                     renderCalendarToggles();
                 } else {
-                    nameEl.textContent = target.name || tx('Unnamed', 'Uden navn');
+                    nameEl.textContent = target.name || 'Unnamed';
                 }
             }, { once: true });
         }
@@ -14490,7 +9899,7 @@ const PlanModule = (function () {
                 0,
             );
             calendarCount.textContent = offered
-                ? tx(`${calendars.length} of ${offered} syncing`, `${calendars.length} af ${offered} synkroniseres`)
+                ? `${calendars.length} of ${offered} syncing`
                 : '';
         }
 
@@ -14527,35 +9936,6 @@ const PlanModule = (function () {
             );
         }
 
-        /*
-         * Google gives each account the calendars other people share with
-         * it too. With a team's accounts connected, one calendar was in the
-         * list once for each account that can see it: a person's own
-         * calendar under a colleague, and theirs under the person. Each
-         * calendar is offered once, under one account:
-         *   1. the account it was added from, when it is on the board;
-         *   2. the account it is named after (a person's main calendar has
-         *      their address as its id);
-         *   3. the first account that can write to it;
-         *   4. the first account that has it.
-         */
-        function calendarHomes() {
-            const homes = new Map();
-            const rankOf = (account, choice) => {
-                if (calendarIsAdded(account.email, choice.id)) return 0;
-                if (String(choice.id).toLowerCase() === String(account.email).toLowerCase()) return 1;
-                return choice.writable ? 2 : 3;
-            };
-            for (const account of calendarChoices) {
-                for (const choice of account.calendars || []) {
-                    const rank = rankOf(account, choice);
-                    const best = homes.get(choice.id);
-                    if (!best || rank < best.rank) homes.set(choice.id, { email: account.email, rank });
-                }
-            }
-            return homes;
-        }
-
         /**
          * The calendars to choose from, under the account each is on.
          *
@@ -14572,8 +9952,8 @@ const PlanModule = (function () {
                 const waiting = document.createElement('div');
                 waiting.className = 'plan-calendar-picker-problem';
                 waiting.textContent = calendarChoices.length
-                    ? tx('Could not reach the accounts. Try again in a moment.', 'Kunne ikke nå kontoerne. Prøv igen om lidt.')
-                    : tx('Looking for your calendars…', 'Leder efter dine kalendere…');
+                    ? 'Could not reach the accounts. Try again in a moment.'
+                    : 'Looking for your calendars…';
                 calendarMenuList.appendChild(waiting);
                 return;
             }
@@ -14581,38 +9961,14 @@ const PlanModule = (function () {
             if (calendarChoices.length === 0) {
                 const none = document.createElement('div');
                 none.className = 'plan-calendar-picker-problem';
-                none.textContent = connectGoogleCalendar
-                    ? tx('No Google Calendar connected yet.', 'Ingen Google Kalender forbundet endnu.')
-                    : tx('No Google account yet. Connect one in Settings.', 'Ingen Google-konto endnu. Forbind en i Indstillinger.');
+                none.textContent = 'No Google account yet. Connect one in Settings.';
                 calendarMenuList.appendChild(none);
-                if (connectGoogleCalendar) {
-                    const connectBtn = document.createElement('button');
-                    connectBtn.type = 'button';
-                    connectBtn.className = 'plan-calendar-connect-btn';
-                    connectBtn.textContent = tx('Connect Google Calendar', 'Forbind Google Kalender');
-                    connectBtn.addEventListener('click', async (e) => {
-                        e.stopPropagation();
-                        connectBtn.disabled = true;
-                        connectBtn.textContent = tx('Opening Google…', 'Åbner Google…');
-                        try {
-                            await connectGoogleCalendar();
-                            await loadCalendarChoices(true);
-                        } catch (err) {
-                            console.warn('[Plan] Google Calendar connect failed:', err);
-                            connectBtn.disabled = false;
-                            connectBtn.textContent = tx('Connect Google Calendar', 'Forbind Google Kalender');
-                        }
-                    });
-                    calendarMenuList.appendChild(connectBtn);
-                }
                 return;
             }
 
             let shown = 0;
-            const homes = calendarHomes();
             for (const account of calendarChoices) {
                 const matches = (account.calendars || []).filter(choice => {
-                    if (homes.get(choice.id).email !== account.email) return false;
                     if (!needle) return true;
                     return (
                         choice.name.toLowerCase().includes(needle) ||
@@ -14621,8 +9977,6 @@ const PlanModule = (function () {
                 });
                 const accountMatches =
                     !needle || account.email.toLowerCase().includes(needle);
-                // An account whose calendars are all under other accounts
-                // has nothing to show.
                 if (!matches.length && !(account.error && accountMatches)) continue;
 
                 const group = document.createElement('div');
@@ -14630,8 +9984,7 @@ const PlanModule = (function () {
 
                 const heading = document.createElement('div');
                 heading.className = 'plan-calendar-menu-email';
-                // A host can name an account its own way ("only on this Mac").
-                heading.textContent = account.label || account.email;
+                heading.textContent = account.email;
                 group.appendChild(heading);
 
                 if (account.error) {
@@ -14657,14 +10010,14 @@ const PlanModule = (function () {
                         row.classList.add('is-added');
                         const mark = document.createElement('span');
                         mark.className = 'plan-calendar-menu-added';
-                        mark.textContent = tx('Added', 'Tilføjet');
+                        mark.textContent = 'Added';
                         row.appendChild(mark);
                     } else {
                         shown += 1;
                         row.dataset.pickable = 'true';
                         row.addEventListener('click', (e) => {
                             e.stopPropagation();
-                            addPickedCalendar(account.email, choice, account.private === true);
+                            addPickedCalendar(account.email, choice);
                         });
                     }
                     group.appendChild(row);
@@ -14676,29 +10029,8 @@ const PlanModule = (function () {
             if (shown === 0 && needle) {
                 const none = document.createElement('div');
                 none.className = 'plan-calendar-picker-problem';
-                none.textContent = tx(`Nothing matches "${needle}".`, `Intet passer til "${needle}".`);
+                none.textContent = `Nothing matches "${needle}".`;
                 calendarMenuList.appendChild(none);
-            }
-
-            if (connectGoogleCalendar && !needle) {
-                const connectBtn = document.createElement('button');
-                connectBtn.type = 'button';
-                connectBtn.className = 'plan-calendar-connect-btn';
-                connectBtn.textContent = connectGoogleLabel();
-                connectBtn.addEventListener('click', async (e) => {
-                    e.stopPropagation();
-                    connectBtn.disabled = true;
-                    connectBtn.textContent = tx('Opening Google…', 'Åbner Google…');
-                    try {
-                        await connectGoogleCalendar();
-                        await loadCalendarChoices(true);
-                    } catch (err) {
-                        console.warn('[Plan] Google Calendar connect failed:', err);
-                        connectBtn.disabled = false;
-                        connectBtn.textContent = connectGoogleLabel();
-                    }
-                });
-                calendarMenuList.appendChild(connectBtn);
             }
         }
 
@@ -14727,7 +10059,7 @@ const PlanModule = (function () {
         }
 
         /** A calendar the reader picked goes on the board under its own name. */
-        async function addPickedCalendar(accountEmail, choice, isPrivate) {
+        async function addPickedCalendar(accountEmail, choice) {
             // A colour each, so two calendars are told apart at a glance.
             const colour = CALENDAR_PALETTE[calendars.length % CALENDAR_PALETTE.length];
             calendars.push({
@@ -14738,12 +10070,6 @@ const PlanModule = (function () {
                 calendarId: choice.id,
                 fontColor: colour,
                 lineColor: colour,
-                // A new calendar shows every event in the week, which has
-                // room for a whole diary, and only marked ones in months.
-                showAllWeek: true,
-                // From an account the host keeps to this device: the host
-                // does not save it with the shared calendars.
-                ...(isPrivate ? { private: true } : null),
             });
             localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
             closeCalendarMenu();
@@ -14766,7 +10092,7 @@ const PlanModule = (function () {
                 throw new Error('This calendar needs an account, and there is none here');
             }
             const feed = feeds[cal.id];
-            if (!feed) throw new Error(tx('Could not read this calendar', 'Kunne ikke læse denne kalender'));
+            if (!feed) throw new Error('Could not read this calendar');
             if (feed.error) throw new Error(feed.error);
             return CalendarSync.syncBoardEvents(feed.events, reading);
         }
@@ -14778,42 +10104,13 @@ const PlanModule = (function () {
             lastCalendarSyncStartedAt = Date.now();
             calendarSyncInFlight = runCalendarSync(options).finally(() => {
                 calendarSyncInFlight = null;
-                if (isInitialized) updateCalendarSyncButton();
             });
-            updateCalendarSyncButton();
             return calendarSyncInFlight;
         }
         syncCalendarsNow = syncAllCalendars;
 
-        /*
-         * A calendar from its address, as the host asks: a webcal link
-         * opened in the Calendar app. An address the list has already is
-         * not added twice. `private`: kept on this device, never sent with
-         * the shared calendars. Answers whether it was added.
-         */
-        addCalendarFeedNow = async (name, url, isPrivate) => {
-            const same = (u) => String(u || '').replace(/^webcals?:\/\//i, 'https://').replace(/\/+$/, '');
-            if (calendars.some(c => c.kind !== 'google' && same(c.url) === same(url))) return false;
-            const colour = CALENDAR_PALETTE[calendars.length % CALENDAR_PALETTE.length];
-            calendars.push({
-                id: 'cal-' + Date.now(),
-                name: name || tx('Calendar ', 'Kalender ') + (calendars.length + 1),
-                url,
-                fontColor: colour,
-                lineColor: colour,
-                showAllWeek: true,
-                ...(isPrivate ? { private: true } : null),
-            });
-            localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
-            renderCalendarList();
-            updateCalendarCount();
-            renderCalendarToggles();
-            await syncAllCalendars({ force: true });
-            return true;
-        };
-
         async function runCalendarSync(options) {
-            if (calendarStatus) calendarStatus.textContent = tx('Syncing…', 'Synkroniserer…');
+            if (calendarStatus) calendarStatus.textContent = 'Syncing...';
 
             try {
                 // The copy kept on this device first, if it is still being
@@ -14859,7 +10156,18 @@ const PlanModule = (function () {
                         // learns it when the save catches up, so a sync
                         // straight after a pick would find nothing.
                         const answered = await readCalendarEvents(
-                            calendars.filter(c => c.kind === 'google').map(sourceOf),
+                            calendars
+                                .filter(c => c.kind === 'google')
+                                .map(c => ({
+                                    id: c.id,
+                                    kind: 'google',
+                                    name: c.name,
+                                    accountEmail: c.accountEmail,
+                                    calendarId: c.calendarId,
+                                    // The host leaves out what is not marked
+                                    // unless the calendar shows all.
+                                    showAll: calendarReadsAll(c),
+                                })),
                             // A press of sync asks for every window whole;
                             // otherwise the host reads what changed.
                             { full: Boolean(options && options.force) },
@@ -14887,27 +10195,19 @@ const PlanModule = (function () {
                         result.notes.forEach(n => {
                             n.source = 'calendar';
                             n.calendarId = cal.id;
-                            n.calendarSourceId = cal.id;
-                            n.calendarKind = cal.kind === 'google' ? 'google' : 'ics';
-                            n.accountEmail = cal.accountEmail || null;
-                            n.providerCalendarId = cal.calendarId || null;
                             n.calendarName = cal.name;
                             n.fontFamily = cal.fontFamily || 'Inter';
-                            n.fontColor = cal.fontColor || CALENDAR_DEFAULT_COLOUR;
+                            n.fontColor = cal.fontColor || '#4a90e2';
                         });
 
                         // Add calendar styling and source markers to lines
                         result.lines.forEach(l => {
                             l.source = 'calendar';
                             l.calendarId = cal.id;
-                            l.calendarSourceId = cal.id;
-                            l.calendarKind = cal.kind === 'google' ? 'google' : 'ics';
-                            l.accountEmail = cal.accountEmail || null;
-                            l.providerCalendarId = cal.calendarId || null;
                             l.calendarName = cal.name;
                             l.color = cal.lineColor || '#4a90e2';
                             l.fontFamily = cal.fontFamily || 'Inter';
-                            l.fontColor = cal.fontColor || CALENDAR_DEFAULT_COLOUR;
+                            l.fontColor = cal.fontColor || '#4a90e2';
                         });
 
                         fetchedNotes.push(...result.notes);
@@ -14924,7 +10224,7 @@ const PlanModule = (function () {
                             // row: a token that needs reconnecting is the
                             // reader's to mend, and they cannot mend what
                             // they cannot see.
-                            calendarErrors[cal.id] = (err && err.message) || tx('Could not read this calendar', 'Kunne ikke læse denne kalender');
+                            calendarErrors[cal.id] = (err && err.message) || 'Could not read this calendar';
                         }
                         fetchedNotes.push(...previousNotes.filter(n => n.calendarId === cal.id));
                         fetchedLines.push(...previousLines.filter(l => l.calendarId === cal.id));
@@ -14949,7 +10249,7 @@ const PlanModule = (function () {
                 });
             } catch (error) {
                 console.error('[Plan] Calendar sync error:', error);
-                if (calendarStatus) calendarStatus.textContent = tx('Sync failed: ', 'Synkronisering fejlede: ') + error.message;
+                if (calendarStatus) calendarStatus.textContent = 'Sync failed: ' + error.message;
             }
         }
 
@@ -14973,16 +10273,7 @@ const PlanModule = (function () {
             const closeSearch = () => {
                 searchInput.classList.add('hidden');
                 searchBtn.classList.remove('hidden');
-                searchList?.stop();
             };
-            // The words stay in the box when an event is picked, for the
-            // next one in the list; the calendar shows everything again.
-            const searchList = setupSearchList(searchInput.parentElement, () => {
-                clearTimeout(searchTimer);
-                barSearch = '';
-            });
-            // Clicked in the box with words in it: the list comes back.
-            searchInput.addEventListener('click', () => searchList?.again());
             ['pointerdown', 'mousedown', 'dblclick', 'click'].forEach(type => {
                 searchInput.addEventListener(type, e => e.stopPropagation());
             });
@@ -14996,22 +10287,10 @@ const PlanModule = (function () {
                 searchTimer = setTimeout(() => {
                     barSearch = searchInput.value;
                     redraw();
-                    searchList?.typed(searchInput.value);
                 }, 120);
             });
             searchInput.addEventListener('keydown', e => {
                 e.stopPropagation();
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    if (searchList?.isOpen()) searchList.move(e.key === 'ArrowDown' ? 1 : -1);
-                    else searchList?.again();
-                    return;
-                }
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    if (searchList?.isOpen()) searchList.pickActive();
-                    return;
-                }
                 if (e.key !== 'Escape') return;
                 e.preventDefault();
                 clearTimeout(searchTimer);
@@ -15025,67 +10304,6 @@ const PlanModule = (function () {
             });
             searchInput.addEventListener('blur', () => {
                 if (!searchInput.value.trim()) closeSearch();
-                else searchList?.hide();
-            });
-        }
-
-        // Add Event toolbar button
-        const settingsBtn = container.querySelector('.plan-settings-btn');
-        if (settingsBtn && openSettings) {
-            settingsBtn.classList.remove('hidden');
-            settingsBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                openSettings();
-            });
-        }
-
-        const eventAddBtn = container.querySelector('.plan-event-add-btn');
-        if (eventAddBtn && createEvent) {
-            eventAddBtn.classList.remove('hidden');
-            // As Apple's Calendar: the + asks what to make, an event or a
-            // task, and the form opens on that tab.
-            eventAddBtn.setAttribute('aria-haspopup', 'dialog');
-            const make = (kind) => {
-                closeToolbarMenu(false);
-                const rect = eventAddBtn.getBoundingClientRect();
-                createEvent({
-                    dateKey: dayForNewItem(),
-                    startMinutes: null,
-                    initialKind: kind,
-                    // Under the button, not beside it: beside it, it covered
-                    // the toolbar.
-                    anchor: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, below: true },
-                });
-            };
-            openNewItem = make;
-            eventAddBtn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                if (toolbarMenu && toolbarMenu.key === 'add') {
-                    closeToolbarMenu(false);
-                    return;
-                }
-                openToolbarMenu('add', eventAddBtn, (menu) => {
-                    const choice = (kind, icon, words) => {
-                        const button = document.createElement('button');
-                        button.type = 'button';
-                        button.className = 'plan-add-choice';
-                        const disc = document.createElement('span');
-                        disc.className = 'plan-add-choice-icon';
-                        disc.innerHTML = icon; // our own drawing, not given text
-                        const name = document.createElement('span');
-                        name.textContent = words;
-                        button.append(disc, name);
-                        button.addEventListener('click', (ev) => {
-                            ev.stopPropagation();
-                            make(kind);
-                        });
-                        return button;
-                    };
-                    menu.append(
-                        choice('event', ADD_MENU_ICONS.event, tx('New Event', 'Ny begivenhed')),
-                        choice('todo', ADD_MENU_ICONS.task, tx('New Task', 'Ny opgave'))
-                    );
-                }, 0);
             });
         }
 
@@ -15096,48 +10314,43 @@ const PlanModule = (function () {
              * calendar, which is dimmed. The ×, Done, Escape and a press on
              * the dimmed calendar close it.
              */
-            /*
-             * Calendars: a sidebar at the right, beside the calendar, under
-             * its button at the top right. The Calendars button
-             * opens and closes it, and so does its ×. It stays open while
-             * the reader works on the calendar, and is open again next time.
-             */
-            const setSidebarTop = () => {
-                const bar = container.querySelector('.plan-calendar-toolbar, .plan-calendar-header')
-                    || (calendarContainer && calendarContainer.previousElementSibling);
-                const top = calendarContainer ? calendarContainer.offsetTop : (bar ? bar.offsetTop + bar.offsetHeight : 0);
-                container.style.setProperty('--plan-sidebar-top', `${top}px`);
+            const calendarScrim = container.querySelector('.plan-calendar-scrim');
+            const onDrawerKey = (e) => {
+                if (e.key !== 'Escape') return;
+                // The dropdown of calendars to add closes first.
+                if (calendarMenuIsOpen()) return;
+                e.stopPropagation();
+                closeCalendarDrawer();
             };
             const openCalendarDrawer = () => {
                 calendarPopover.classList.remove('hidden');
-                container.classList.add('has-calendar-sidebar');
-                try { localStorage.setItem(CALENDAR_SIDEBAR_KEY, '1'); } catch { /* private mode */ }
-                setSidebarTop();
+                calendarScrim?.classList.remove('hidden');
+                document.addEventListener('keydown', onDrawerKey, true);
                 renderCalendarList();
                 updateCalendarCount();
                 void loadCalendarChoices();
                 updateCalendarStatus();
                 renderCalendarToggles();
+                calendarPopover.querySelector('.plan-calendar-drawer-close')?.focus();
             };
             closeCalendarDrawer = () => {
                 calendarPopover.classList.add('hidden');
-                container.classList.remove('has-calendar-sidebar');
-                try { localStorage.removeItem(CALENDAR_SIDEBAR_KEY); } catch { /* private mode */ }
+                calendarScrim?.classList.add('hidden');
+                document.removeEventListener('keydown', onDrawerKey, true);
                 closeCalendarMenu();
-                renderCalendarToggles();
-            };
-            toggleCalendarSidebar = () => {
-                if (calendarPopover.classList.contains('hidden')) openCalendarDrawer();
-                else closeCalendarDrawer();
             };
             calendarAddBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                toggleCalendarSidebar();
+                if (calendarPopover.classList.contains('hidden')) openCalendarDrawer();
+                else closeCalendarDrawer();
             });
             const shut = (e) => {
                 e.stopPropagation();
                 closeCalendarDrawer();
             };
+            calendarScrim?.addEventListener('click', shut);
+            calendarScrim?.addEventListener('mousedown', (e) => e.stopPropagation());
+            calendarPopover.querySelector('.plan-calendar-drawer-close')?.addEventListener('click', shut);
             calendarPopover.querySelector('.plan-calendar-drawer-done')?.addEventListener('click', shut);
 
             // Help icon - toggle help content
@@ -15156,31 +10369,39 @@ const PlanModule = (function () {
             }
         }
 
-        // A press outside the dropdown of calendars to add puts it away.
-        // The sidebar itself stays open: it is beside the calendar, not over it.
+        // Close popover when clicking outside (anywhere in document)
         if (calendarPopover) {
             document.addEventListener('click', (e) => {
-                if (!calendarMenuIsOpen()) return;
-                const isInsideMenu = calendarMenu.contains(e.target)
-                    || (calendarSelect && calendarSelect.contains(e.target));
-                if (!isInsideMenu) closeCalendarMenu();
+                const isInsidePopover = calendarPopover.contains(e.target);
+                const isAddBtn = calendarAddBtn && calendarAddBtn.contains(e.target);
+                // A press anywhere but the dropdown puts it away first, so
+                // one press outside the popover does not close both.
+                if (calendarMenuIsOpen()) {
+                    const isInsideMenu = calendarMenu.contains(e.target)
+                        || (calendarSelect && calendarSelect.contains(e.target));
+                    if (!isInsideMenu) closeCalendarMenu();
+                }
+                // A row drawn again under the pointer is no longer in the
+                // drawer: it was a press inside it all the same.
+                if (!isInsidePopover && !isAddBtn && e.target.isConnected) {
+                    closeCalendarDrawer();
+                }
             });
         }
 
         // Add Calendar save button
         if (calendarAddSaveBtn) {
             calendarAddSaveBtn.addEventListener('click', async () => {
-                const name = calendarNameInput?.value?.trim() || tx('Calendar ', 'Kalender ') + (calendars.length + 1);
+                const name = calendarNameInput?.value?.trim() || 'Calendar ' + (calendars.length + 1);
                 const url = calendarUrlInput?.value?.trim();
                 if (!url) {
-                    if (calendarStatus) calendarStatus.textContent = tx('Please enter a calendar URL', 'Skriv kalenderens adresse');
+                    if (calendarStatus) calendarStatus.textContent = 'Please enter a calendar URL';
                     return;
                 }
 
                 // Generate unique ID
                 const id = 'cal-' + Date.now();
-                // Every event in the week, only marked ones in months.
-                calendars.push({ id, name, url, showAllWeek: true });
+                calendars.push({ id, name, url });
                 localStorage.setItem(CALENDARS_KEY, JSON.stringify(calendars));
 
                 // Clear inputs
@@ -15194,31 +10415,22 @@ const PlanModule = (function () {
 
         // Initial render of calendar list
         renderCalendarList();
-        // The sidebar as the reader left it.
-        let sidebarWasOpen = false;
-        try { sidebarWasOpen = localStorage.getItem(CALENDAR_SIDEBAR_KEY) === '1'; } catch { /* private mode */ }
-        if (sidebarWasOpen && toggleCalendarSidebar && calendarPopover.classList.contains('hidden')) toggleCalendarSidebar();
-        // The Calendars button opens the sidebar, now that it is there.
-        renderCalendarToggles();
 
         function updateCalendarStatus() {
             if (!calendarStatus) return;
             if (calendarLastSync) {
                 const date = new Date(calendarLastSync);
-                const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...clockOptions() });
+                const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                 const when = date.toDateString() === new Date().toDateString()
-                    ? tx(`today at ${timeStr}`, `i dag kl. ${timeStr}`)
-                    : tx(`${date.toLocaleDateString()} at ${timeStr}`, `${date.toLocaleDateString('da-DK')} kl. ${timeStr}`);
+                    ? `today at ${timeStr}`
+                    : `${date.toLocaleDateString()} at ${timeStr}`;
                 const totalEvents = freeformNotes.filter(n => n.source === 'calendar').length +
                     freeformLines.filter(l => l.source === 'calendar').length;
-                calendarStatus.textContent = tx(
-                    `Last synced ${when} · ${totalEvents} event${totalEvents === 1 ? '' : 's'}`,
-                    `Sidst synkroniseret ${when} · ${totalEvents} ${totalEvents === 1 ? 'begivenhed' : 'begivenheder'}`,
-                );
+                calendarStatus.textContent = `Last synced ${when} · ${totalEvents} event${totalEvents === 1 ? '' : 's'}`;
             } else if (calendars.length > 0) {
-                calendarStatus.textContent = tx('Click the sync button to get the events', 'Klik på synkroniseringsknappen for at hente begivenhederne');
+                calendarStatus.textContent = 'Click the sync button to get the events';
             } else {
-                calendarStatus.textContent = tx('Add a calendar to see its marked events here', 'Tilføj en kalender for at se dens markerede begivenheder her');
+                calendarStatus.textContent = 'Add a calendar to see its marked events here';
             }
         }
 
@@ -15236,7 +10448,6 @@ const PlanModule = (function () {
             // calendars": the button to add one is only for the first.
             const addBtn = container.querySelector('.plan-calendar-add-btn');
             if (addBtn) addBtn.classList.toggle('hidden', calendars.length > 0);
-            updateCalendarSyncButton();
 
             const togglesContainer = container.querySelector('.plan-calendar-toggles');
             if (!togglesContainer) return;
@@ -15248,17 +10459,17 @@ const PlanModule = (function () {
             // The calendars' half of the Calendars list (renderCalendarsPill).
             calendarsSection = () => !calendars.length ? null : {
                 dots: calendars.map(cal => ({
-                    colour: eventTint(cal.fontColor || CALENDAR_DEFAULT_COLOUR),
+                    colour: cal.fontColor || '#4a90e2',
                     off: cal.visible === false,
                 })),
                 shown: calendars.filter(cal => cal.visible !== false).length,
                 total: calendars.length,
                 fill: menu => {
-                    menu.appendChild(toolbarMenuHead(tx('Calendars', 'Kalendere')));
+                    menu.appendChild(toolbarMenuHead('Calendars'));
                     calendars.forEach(cal => menu.appendChild(toolbarMenuRow({
-                        colour: cal.fontColor || CALENDAR_DEFAULT_COLOUR,
+                        colour: cal.fontColor || '#4a90e2',
                         off: cal.visible === false,
-                        name: `${cal.emoji ? `${cal.emoji} ` : ''}${cal.name || tx('Calendar', 'Kalender')}`,
+                        name: `${cal.emoji ? `${cal.emoji} ` : ''}${cal.name || 'Calendar'}`,
                         colourKey: `calendars:${cal.id}`,
                         choices: CALENDAR_PALETTE,
                         onColour: colour => {
@@ -15275,10 +10486,29 @@ const PlanModule = (function () {
                             renderCalendarList();
                         },
                     })));
-                    // Manage under the calendars' rows: it is for the
-                    // calendars only, not the Roadmap. Sync is the button
-                    // right of the pill (updateCalendarSyncButton).
-                    menu.appendChild(toolbarMenuFoot(tx('Manage calendars →', 'Administrer kalendere →'), () => {
+                    // Sync and Manage under the calendars' rows: they are
+                    // for the calendars only, not the Roadmap.
+                    const sync = document.createElement('div');
+                    sync.className = 'plan-toolbar-menu-sync';
+                    const when = document.createElement('span');
+                    when.className = 'plan-toolbar-menu-synced';
+                    when.textContent = calendarSyncedWords();
+                    const now = document.createElement('button');
+                    now.type = 'button';
+                    now.className = 'plan-toolbar-menu-all';
+                    now.textContent = 'Sync now';
+                    now.disabled = Boolean(calendarSyncInFlight);
+                    now.addEventListener('click', e => {
+                        e.stopPropagation();
+                        // Asked for by hand: the feed is asked even if it told us to
+                        // wait — see the 429 wait in calendar-sync.js.
+                        const run = syncAllCalendars({ force: true });
+                        renderCalendarToggles();
+                        run.finally(() => { if (isInitialized) renderCalendarToggles(); });
+                    });
+                    sync.append(when, now);
+                    menu.appendChild(sync);
+                    menu.appendChild(toolbarMenuFoot('Manage calendars →', () => {
                         closeToolbarMenu(false);
                         // The settings of each calendar: its colour,
                         // its name, which events show, and more to add.
@@ -15464,72 +10694,19 @@ const PlanModule = (function () {
         if (onCalendarKeyDown) document.removeEventListener('keydown', onCalendarKeyDown);
         onCalendarKeyDown = e => {
             if (!isInitialized) return;
-            // Sync: Cmd/Ctrl + R does what the sync button does, while the
-            // calendar is on screen. It does not reload the page.
-            if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'r') {
-                if (!container || container.getClientRects().length === 0) return;
-                e.preventDefault();
-                void syncAllCalendars({ force: true });
-                return;
-            }
-            // A new event: Cmd/Ctrl + N, in the Calendar app. In a browser the
-            // key opens a window, and in To-Do it is not the calendar's.
-            if (window.__CALENDAR_APP__ && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
-                if (!container || container.getClientRects().length === 0) return;
-                e.preventDefault();
-                newEvent();
-                return;
-            }
-            // Copy, paste and duplicate an event.
-            if (onCopyKey(e)) {
-                e.preventDefault();
-                return;
-            }
             // Undo: Cmd/Ctrl + Z
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-                if (keyIsForTextBox(e)) return;
-                // The newest change goes first. The host's own handler is on
-                // the window, so it comes after this one.
-                if (hostUndoIsNewest()) return;
                 e.preventDefault();
-                if (stepHistory('undo') && hostUndoAt > 0) e.stopPropagation();
+                stepHistory('undo');
                 return;
             }
 
             // Redo: Cmd/Ctrl + Shift + Z. With Shift held the key comes as
             // a capital Z, which the old check never matched.
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && e.shiftKey) {
-                if (keyIsForTextBox(e)) return;
                 e.preventDefault();
                 stepHistory('redo');
                 return;
-            }
-
-            // Selected calendar event keyboard shortcuts: Escape deselects, Enter opens details, Backspace/Delete deletes.
-            if (selectedCalendarEvent) {
-                const typingIn = e.target;
-                const box = typingIn && typingIn.closest && typingIn.closest('input, textarea, [contenteditable="true"]');
-                const holdsText = box && !(box.tagName === 'INPUT' && /^(checkbox|radio|range|color|button|submit)$/i.test(box.type));
-                if (!holdsText) {
-                    if (e.key === 'Escape') {
-                        e.preventDefault();
-                        clearSelectedCalendarEvent();
-                        return;
-                    }
-                    if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const { item, el } = selectedCalendarEvent;
-                        openEventCard(item, el);
-                        return;
-                    }
-                    if (e.key === 'Backspace' || e.key === 'Delete') {
-                        e.preventDefault();
-                        const payload = buildOpenedEventPayload(selectedCalendarEvent.item);
-                        clearSelectedCalendarEvent();
-                        if (deleteEvent) deleteEvent(payload);
-                        return;
-                    }
-                }
             }
 
             // Delete selected elements
@@ -15561,39 +10738,6 @@ const PlanModule = (function () {
         };
         document.addEventListener('keydown', onCalendarKeyDown);
 
-        // The settings sheet changed the first day of the week.
-        if (onWeekStartChange) window.removeEventListener(WEEK_START_EVENT, onWeekStartChange);
-        onWeekStartChange = () => {
-            if (!isInitialized) return;
-            if (calendarViewMode === 'week' && !phoneWeek()) {
-                weekStartDate = weekStartOf(addDays(weekStartDate, 3));
-            }
-            renderCalendar();
-            renderFreeformElements();
-            updatePeriodDisplay();
-        };
-        window.addEventListener(WEEK_START_EVENT, onWeekStartChange);
-
-        // The settings sheet changed the clock: the hours are drawn again.
-        if (onPrefsChange) window.removeEventListener(PREFS_EVENT, onPrefsChange);
-        onPrefsChange = () => {
-            if (!isInitialized) return;
-            renderCalendar();
-            renderFreeformElements();
-        };
-        window.addEventListener(PREFS_EVENT, onPrefsChange);
-
-        // Settings changed which holidays are marked.
-        const holidaysEvent = window.PlanCalendarHolidays && window.PlanCalendarHolidays.HOLIDAYS_EVENT;
-        if (onHolidaysChange) window.removeEventListener(holidaysEvent, onHolidaysChange);
-        onHolidaysChange = () => {
-            if (!isInitialized) return;
-            holidayCache = {};
-            renderCalendar();
-            renderFreeformElements();
-        };
-        if (holidaysEvent) window.addEventListener(holidaysEvent, onHolidaysChange);
-
         // Initialize calendar toggles
         renderCalendarToggles();
     }
@@ -15610,43 +10754,7 @@ const PlanModule = (function () {
         scheduleLayoutRefresh();
     }
 
-    /** Add a calendar from its address; see addCalendarFeedNow. */
-    function addCalendarFeed(name, url, isPrivate) {
-        if (!isInitialized || !addCalendarFeedNow) return Promise.resolve(false);
-        return addCalendarFeedNow(name, url, Boolean(isPrivate));
-    }
-
-    /** Opens the form of a new item, under the + of the bar; set with the bar. */
-    let openNewItem = null;
-    let newEventAt = 0;
-
-    /** Today, or the first day of the week in view when today is not in it. */
-    function dayForNewItem() {
-        const today = formatDateKey(new Date());
-        if (calendarViewMode !== 'week') return today;
-        const first = formatDateKey(weekStartDate);
-        const last = formatDateKey(addDays(weekStartDate, weekVisibleDays() - 1));
-        return today >= first && today <= last ? today : first;
-    }
-
-    /**
-     * A new event, as from the + of the bar: Cmd+N, and "New Event" in the
-     * menu of the Calendar app. Not over a form that is open, which has the
-     * reader's words. The Mac can send the key and the menu for one press.
-     */
-    function newEvent() {
-        if (!isInitialized || !openNewItem || Date.now() - newEventAt < 400) return;
-        if (document.querySelector('.calendar-event-popover, [role="dialog"][aria-modal="true"]')) return;
-        newEventAt = Date.now();
-        openNewItem('event');
-    }
-
-    function syncCalendars(force) {
-        if (!isInitialized || !syncCalendarsNow) return Promise.resolve();
-        return syncCalendarsNow({ force: Boolean(force) });
-    }
-
-    return { init, destroy, refresh, newEvent, alertEvents, showEvent, syncCalendars, addCalendarFeed, setEventDraft, setTaskDraft, pickedTaskPeople: () => pickedTaskPeople(), calendarColor, calendarStartsPrivate, calendarOrder, knownGuests, upsertCalendarEvent, removeCalendarEvent, setEventMonthsMark, setPeople, setTasks, setTaskTime, setLinkableTasks, setMe, setRoadmap, holdDayTasks, dayTasksClosed, carryTask, setTaskLists, putTaskFirst, noteHostUndo };
+    return { init, destroy, refresh, setPeople, setTasks, setTaskTime, setLinkableTasks, setMe, setRoadmap, holdDayTasks, dayTasksClosed, carryTask, setTaskLists };
 })();
 
 // Expose globally so React (or other host code) can call init/destroy.

@@ -35,7 +35,7 @@ const FOCUS_CHANNEL = "redd-plan-todo-focus";
 
 /** A calendar script that records what the page asks of it. */
 function installFakeCalendar() {
-  for (const file of ["ical.js", "calendar-sync.js", "calendar-events.js", "calendar-holidays.js", "calendar-search.js", "plan.js"]) {
+  for (const file of ["ical.js", "calendar-sync.js", "calendar-events.js", "plan.js"]) {
     const tag = document.createElement("script");
     tag.type = "text/plain";
     tag.dataset.reddDoCalendar = `/redd-do-calendar/${file}`;
@@ -125,18 +125,16 @@ export async function walkShell(page) {
 
   const view = await page.mount({ appVersion: "9.9.9-walk" });
   check("the board paints", await until(() => Boolean(cardOf("Tune the piano"))), text().slice(0, 200));
-  // The link to support the Centre is for the people who have the app, not
-  // for the Planner's tab.
-  click($(".title-bar-settings-btn"));
-  const support = () => $(".settings-page-support")?.getAttribute("href") ?? null;
-  await until(() => Boolean($(".settings-page-foot")));
-  check(
-    "the settings have the support link, in the desktop app only",
-    support() === (window.__TODO_PRODUCT_FLAVOR__ === "standalone" ? "https://digitalhabits.org/support" : null),
-    support()
-  );
-  click($("#settings-modal .settings-sheet-back"));
-  await until(() => !$("#settings-modal"));
+  // The line at the foot belongs to the desktop app. The planner's tab
+  // draws none.
+  if (window.__TODO_PRODUCT_FLAVOR__ === "standalone") {
+    check(
+      "the desktop app has its footer, with the link",
+      $(".footer a")?.getAttribute("href") === "https://digitalhabits.org"
+    );
+  } else {
+    check("the planner's tab has no footer", !$(".footer"));
+  }
   check(
     "a tick kept while no board was open is taken up",
     await until(() => row("Wind the clock")?.completed === 1),
@@ -291,39 +289,6 @@ export async function walkShell(page) {
   await closeTaskDetails();
   press(window, "Escape");
   check("Escape puts the card away", await until(() => !$(".calendar-task-popover")));
-  // A day's list over the Calendar: a task ticked there stays in it. It
-  // goes down to the top of the done ones, and the list stays open; no
-  // card flies off to the Done pile of the Lists view.
-  const dueDay = "2026-12-30";
-  for (const [task, done] of [[tune, false], [clock, false], [bell, true]]) {
-    await call("/api/todo/tasks", "PATCH", { id: task.id, dueOn: dueDay, completed: done });
-  }
-  Date.now = () => realNow() + 22_000;
-  window.dispatchEvent(new window.Event("focus"));
-  await settle(400);
-  Date.now = realNow;
-  plan.options.onDayTasksOpen({ dateKey: dueDay, title: "Due Wednesday 30", taskIds: [tune.id, clock.id, bell.id], anchor });
-  const dayOrder = () => [...document.querySelectorAll(".calendar-day-popover .calendar-day-card")].map((c) => c.dataset.dayTask);
-  check(
-    "a day's list shows its open tasks, then the done one",
-    await until(() => dayOrder().join() === [tune.id, clock.id, bell.id].join()),
-    dayOrder().join()
-  );
-  click($('.calendar-day-popover [data-day-task="' + tune.id + '"] input[type="checkbox"]'));
-  check(
-    "a task ticked there goes to the top of the done ones",
-    await until(() => dayOrder().join() === [clock.id, tune.id, bell.id].join()),
-    dayOrder().join()
-  );
-  await settle(300);
-  check("and the list stays open", Boolean($(".calendar-day-popover")));
-  check("and no card flies off", !$(".task-flight-layer"));
-  check(
-    "the tick is saved",
-    await until(() => Boolean(board.query("SELECT completed FROM todo_tasks WHERE id = ?", [tune.id])[0]?.completed))
-  );
-  press(window, "Escape");
-  await until(() => !$(".calendar-day-popover"));
   // Zoomed in, the same task's card is placed in the shell's pixels.
   click($(".title-bar-settings-btn"));
   await until(() => Boolean($(".zoom-in-btn")));

@@ -1,17 +1,13 @@
 //! Local SQLite board for standalone Digital Habits: To-Do.
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 use thiserror::Error;
 
-const SCHEMA_VERSION: i32 = 23;
-
-/// How long one app waits while the other one writes.
-const BUSY_WAIT: Duration = Duration::from_secs(5);
+const SCHEMA_VERSION: i32 = 21;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -35,691 +31,610 @@ impl TodoDb {
         DbError::Message(format!("Could not create data directory: {e}"))
       })?;
     }
-    Self::open_at(path, SCHEMA_VERSION)
-  }
-
-  /// Open the board at version `last`: the newest, but for a test that makes
-  /// an older board.
-  fn open_at(path: &Path, last: i32) -> DbResult<Self> {
-    let mut conn = Connection::open(path)?;
-    // To-Do and the Calendar can open one board. The second one waits.
-    conn.busy_timeout(BUSY_WAIT)?;
-    use_wal(&conn)?;
-    migrate(&mut conn, last)?;
-    Ok(Self {
+    let conn = Connection::open(path)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    let db = Self {
       conn: Arc::new(Mutex::new(conn)),
-    })
+    };
+    db.migrate()?;
+    Ok(db)
   }
 
   pub fn default_path(app_data_dir: PathBuf) -> PathBuf {
     app_data_dir.join("todo.sqlite3")
   }
-}
 
-/// Two programs can read and write a WAL file at the same time. The change to
-/// WAL is made once for a file, and SQLite does not wait for it: when the
-/// other app has the file just then, it is tried again.
-fn use_wal(conn: &Connection) -> DbResult<()> {
-  let start = Instant::now();
-  loop {
-    match conn.execute_batch("PRAGMA journal_mode = WAL;") {
-      Err(err) if is_busy(&err) && start.elapsed() < BUSY_WAIT => {
-        std::thread::sleep(Duration::from_millis(20));
-      }
-      done => return Ok(done?),
-    }
-  }
-}
-
-fn is_busy(err: &rusqlite::Error) -> bool {
-  matches!(
-    err.sqlite_error_code(),
-    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-  )
-}
-
-fn version_of(conn: &Connection) -> DbResult<i32> {
-  let has_table: bool = conn.query_row(
-    "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
-    [],
-    |row| row.get(0),
-  )?;
-  if !has_table {
-    return Ok(0);
-  }
-  Ok(
-    conn
-      .query_row("SELECT version FROM schema_version LIMIT 1", [], |row| row.get(0))
+  fn migrate(&self) -> DbResult<()> {
+    let conn = self.conn.lock();
+    conn.execute_batch(
+      r#"
+      CREATE TABLE IF NOT EXISTS schema_version (
+        version INTEGER NOT NULL
+      );
+      "#,
+    )?;
+    let version: i32 = conn
+      .query_row(
+        "SELECT version FROM schema_version LIMIT 1",
+        [],
+        |row| row.get(0),
+      )
       .optional()?
-      .unwrap_or(0),
-  )
-}
+      .unwrap_or(0);
 
-/// Bring the board up to version `last`, all of it or nothing.
-///
-/// The steps are in one transaction. An app that is stopped halfway leaves
-/// the board as it was, and the next start does the steps again. Without it,
-/// a step was half done for good, and the board never opened again.
-fn migrate(conn: &mut Connection, last: i32) -> DbResult<()> {
-  // Foreign keys are off for the steps: step 11 makes a table again. SQLite
-  // takes no notice of the setting inside a transaction, so it is set here.
-  conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-  let done = if version_of(conn)? < last { run_steps(conn, last) } else { Ok(()) };
-  conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-  done
-}
+    if version < 1 {
+      conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS todo_groups (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          colour TEXT,
+          position REAL NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
 
-fn run_steps(conn: &mut Connection, last: i32) -> DbResult<()> {
-  // The write lock first, then the version: the other app can have done the
-  // steps while this one waited.
-  let conn = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-  // In this form, as each step: the page's tests read the schema from here
-  // (tests/fake-board.mjs).
-  conn.execute_batch(
-    r#"
-    CREATE TABLE IF NOT EXISTS schema_version (
-      version INTEGER NOT NULL
-    );
-    "#,
-  )?;
-  let version = version_of(&conn)?;
+        CREATE TABLE IF NOT EXISTS todo_lists (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          group_id TEXT REFERENCES todo_groups (id) ON DELETE SET NULL,
+          colour TEXT,
+          emoji TEXT,
+          position REAL NOT NULL DEFAULT 0,
+          basecamp_project_id TEXT,
+          basecamp_list_id TEXT,
+          reminders_list_id TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS todo_lists_group_idx
+          ON todo_lists (group_id, position);
 
-  if version < 1 && 1 <= last {
-    conn.execute_batch(
-      r#"
-      CREATE TABLE IF NOT EXISTS todo_groups (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        colour TEXT,
-        position REAL NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
+        CREATE TABLE IF NOT EXISTS todo_people (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          colour TEXT,
+          photo_url TEXT,
+          source_kind TEXT,
+          source_id TEXT,
+          position REAL NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
 
-      CREATE TABLE IF NOT EXISTS todo_lists (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        group_id TEXT REFERENCES todo_groups (id) ON DELETE SET NULL,
-        colour TEXT,
-        emoji TEXT,
-        position REAL NOT NULL DEFAULT 0,
-        basecamp_project_id TEXT,
-        basecamp_list_id TEXT,
-        reminders_list_id TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      CREATE INDEX IF NOT EXISTS todo_lists_group_idx
-        ON todo_lists (group_id, position);
+        CREATE TABLE IF NOT EXISTS todo_tasks (
+          id TEXT PRIMARY KEY,
+          list_id TEXT NOT NULL REFERENCES todo_lists (id) ON DELETE CASCADE,
+          text TEXT NOT NULL DEFAULT '',
+          notes_html TEXT,
+          completed INTEGER NOT NULL DEFAULT 0,
+          completed_at TEXT,
+          is_favourite INTEGER NOT NULL DEFAULT 0,
+          favourite_position REAL,
+          is_backlog INTEGER NOT NULL DEFAULT 0,
+          is_today INTEGER NOT NULL DEFAULT 0,
+          colour TEXT,
+          expected_duration_minutes INTEGER,
+          time_spent_seconds INTEGER NOT NULL DEFAULT 0,
+          position REAL NOT NULL DEFAULT 0,
+          basecamp_id TEXT,
+          reminders_id TEXT,
+          created_by TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS todo_tasks_list_idx
+          ON todo_tasks (list_id, completed, position);
 
-      CREATE TABLE IF NOT EXISTS todo_people (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        colour TEXT,
-        photo_url TEXT,
-        source_kind TEXT,
-        source_id TEXT,
-        position REAL NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
+        CREATE TABLE IF NOT EXISTS todo_task_assignees (
+          task_id TEXT NOT NULL REFERENCES todo_tasks (id) ON DELETE CASCADE,
+          person_id TEXT NOT NULL REFERENCES todo_people (id) ON DELETE CASCADE,
+          position REAL NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (task_id, person_id)
+        );
 
-      CREATE TABLE IF NOT EXISTS todo_tasks (
-        id TEXT PRIMARY KEY,
-        list_id TEXT NOT NULL REFERENCES todo_lists (id) ON DELETE CASCADE,
-        text TEXT NOT NULL DEFAULT '',
-        notes_html TEXT,
-        completed INTEGER NOT NULL DEFAULT 0,
-        completed_at TEXT,
-        is_favourite INTEGER NOT NULL DEFAULT 0,
-        favourite_position REAL,
-        is_backlog INTEGER NOT NULL DEFAULT 0,
-        is_today INTEGER NOT NULL DEFAULT 0,
-        colour TEXT,
-        expected_duration_minutes INTEGER,
-        time_spent_seconds INTEGER NOT NULL DEFAULT 0,
-        position REAL NOT NULL DEFAULT 0,
-        basecamp_id TEXT,
-        reminders_id TEXT,
-        created_by TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      CREATE INDEX IF NOT EXISTS todo_tasks_list_idx
-        ON todo_tasks (list_id, completed, position);
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (1);
+        "#,
+      )?;
+    }
 
-      CREATE TABLE IF NOT EXISTS todo_task_assignees (
-        task_id TEXT NOT NULL REFERENCES todo_tasks (id) ON DELETE CASCADE,
-        person_id TEXT NOT NULL REFERENCES todo_people (id) ON DELETE CASCADE,
-        position REAL NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        PRIMARY KEY (task_id, person_id)
-      );
+    let version: i32 = conn
+      .query_row(
+        "SELECT version FROM schema_version LIMIT 1",
+        [],
+        |row| row.get(0),
+      )
+      .optional()?
+      .unwrap_or(0);
 
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (1);
-      "#,
-    )?;
-  }
+    if version < 2 {
+      conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS todo_basecamp_connection (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          account_id TEXT NOT NULL,
+          access_token TEXT NOT NULL,
+          refresh_token TEXT,
+          email TEXT,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (2);
+        "#,
+      )?;
+    }
 
-  let version: i32 = conn
-    .query_row(
-      "SELECT version FROM schema_version LIMIT 1",
-      [],
-      |row| row.get(0),
-    )
-    .optional()?
-    .unwrap_or(0);
+    let version: i32 = conn
+      .query_row(
+        "SELECT version FROM schema_version LIMIT 1",
+        [],
+        |row| row.get(0),
+      )
+      .optional()?
+      .unwrap_or(0);
 
-  if version < 2 && 2 <= last {
-    conn.execute_batch(
-      r#"
-      CREATE TABLE IF NOT EXISTS todo_basecamp_connection (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        account_id TEXT NOT NULL,
-        access_token TEXT NOT NULL,
-        refresh_token TEXT,
-        email TEXT,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (2);
-      "#,
-    )?;
-  }
+    if version < 3 {
+      // Basecamp assignee sync. `basecamp_person_id` says who a person is in
+      // Basecamp; `source_kind` / `source_id` keep saying where the row came
+      // from. `assignees_updated_at` stamps assignment changes on their own,
+      // so an unrelated edit cannot overwrite a reassignment made in Basecamp.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_people ADD COLUMN email TEXT;
+        ALTER TABLE todo_people ADD COLUMN basecamp_person_id TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS todo_people_basecamp_person_idx
+          ON todo_people (basecamp_person_id)
+          WHERE basecamp_person_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS todo_people_email_idx
+          ON todo_people (lower(email))
+          WHERE email IS NOT NULL;
+        ALTER TABLE todo_tasks ADD COLUMN assignees_updated_at TEXT;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (3);
+        "#,
+      )?;
+    }
 
-  let version: i32 = conn
-    .query_row(
-      "SELECT version FROM schema_version LIMIT 1",
-      [],
-      |row| row.get(0),
-    )
-    .optional()?
-    .unwrap_or(0);
+    let version: i32 = conn
+      .query_row(
+        "SELECT version FROM schema_version LIMIT 1",
+        [],
+        |row| row.get(0),
+      )
+      .optional()?
+      .unwrap_or(0);
 
-  if version < 3 && 3 <= last {
-    // Basecamp assignee sync. `basecamp_person_id` says who a person is in
-    // Basecamp; `source_kind` / `source_id` keep saying where the row came
-    // from. `assignees_updated_at` stamps assignment changes on their own,
-    // so an unrelated edit cannot overwrite a reassignment made in Basecamp.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_people ADD COLUMN email TEXT;
-      ALTER TABLE todo_people ADD COLUMN basecamp_person_id TEXT;
-      CREATE UNIQUE INDEX IF NOT EXISTS todo_people_basecamp_person_idx
-        ON todo_people (basecamp_person_id)
-        WHERE basecamp_person_id IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS todo_people_email_idx
-        ON todo_people (lower(email))
-        WHERE email IS NOT NULL;
-      ALTER TABLE todo_tasks ADD COLUMN assignees_updated_at TEXT;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (3);
-      "#,
-    )?;
-  }
+    if version < 4 {
+      // One Basecamp to-do maps to one local task. The pull half of the sync
+      // decides that a remote to-do is new from a task snapshot that it reads
+      // before it calls the Basecamp API. Two syncs that overlap both read the
+      // snapshot before either one inserts, so both insert the same to-do.
+      // The index rejects the second insert. One app instance makes the race
+      // rare here, but the planner shares this sync design over Postgres and
+      // hit it, so the guarantee belongs in both stores.
+      conn.execute_batch(
+        r#"
+        DELETE FROM todo_tasks
+         WHERE basecamp_id IS NOT NULL
+           AND rowid NOT IN (
+             SELECT MIN(rowid) FROM todo_tasks
+              WHERE basecamp_id IS NOT NULL
+              GROUP BY list_id, basecamp_id
+           );
+        CREATE UNIQUE INDEX IF NOT EXISTS todo_tasks_basecamp_id_idx
+          ON todo_tasks (list_id, basecamp_id)
+          WHERE basecamp_id IS NOT NULL;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (4);
+        "#,
+      )?;
+    }
 
-  let version: i32 = conn
-    .query_row(
-      "SELECT version FROM schema_version LIMIT 1",
-      [],
-      |row| row.get(0),
-    )
-    .optional()?
-    .unwrap_or(0);
+    if version < 5 {
+      // What each task last agreed with Basecamp.
+      //
+      // The sync compared the two live copies and let the newer clock win.
+      // That cannot tell "somebody edited this" from "the other side
+      // reformatted it", and Basecamp reformats every push — it keeps its
+      // own subset of HTML and rewrites the rest. So an untouched note read
+      // as an edit, and the newer clock overwrote a real edit with it.
+      //
+      // These three hold the last state both sides are known to have held.
+      // Null means no exchange has been recorded, so nothing needs
+      // backfilling: the sync falls back to the old comparison once and
+      // writes a base as it goes.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN basecamp_base_text TEXT;
+        ALTER TABLE todo_tasks ADD COLUMN basecamp_base_notes TEXT;
+        ALTER TABLE todo_tasks ADD COLUMN basecamp_base_completed INTEGER;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (5);
+        "#,
+      )?;
+    }
 
-  if version < 4 && 4 <= last {
-    // One Basecamp to-do maps to one local task. The pull half of the sync
-    // decides that a remote to-do is new from a task snapshot that it reads
-    // before it calls the Basecamp API. Two syncs that overlap both read the
-    // snapshot before either one inserts, so both insert the same to-do.
-    // The index rejects the second insert. One app instance makes the race
-    // rare here, but the planner shares this sync design over Postgres and
-    // hit it, so the guarantee belongs in both stores.
-    conn.execute_batch(
-      r#"
-      DELETE FROM todo_tasks
-       WHERE basecamp_id IS NOT NULL
-         AND rowid NOT IN (
-           SELECT MIN(rowid) FROM todo_tasks
-            WHERE basecamp_id IS NOT NULL
-            GROUP BY list_id, basecamp_id
+    let version: i32 = conn
+      .query_row(
+        "SELECT version FROM schema_version LIMIT 1",
+        [],
+        |row| row.get(0),
+      )
+      .optional()?
+      .unwrap_or(0);
+
+    if version < 6 {
+      // Someday column: work that is not in the real backlog.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN is_someday INTEGER NOT NULL DEFAULT 0;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (6);
+        "#,
+      )?;
+    }
+
+    if version < 7 {
+      // Subtasks — Basecamp's "steps", one row per step. The base columns
+      // serve the same three-copy sync the tasks use.
+      conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS todo_subtasks (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES todo_tasks (id) ON DELETE CASCADE,
+          text TEXT NOT NULL DEFAULT '',
+          completed INTEGER NOT NULL DEFAULT 0,
+          position REAL NOT NULL DEFAULT 0,
+          basecamp_id TEXT,
+          basecamp_base_text TEXT,
+          basecamp_base_completed INTEGER,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS todo_subtasks_task_idx
+          ON todo_subtasks (task_id, position);
+        CREATE UNIQUE INDEX IF NOT EXISTS todo_subtasks_basecamp_idx
+          ON todo_subtasks (task_id, basecamp_id)
+          WHERE basecamp_id IS NOT NULL;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (7);
+        "#,
+      )?;
+    }
+
+    if version < 8 {
+      // A subtask is a task with a parent — see Postgres migration 066.
+      // The rows move over, ids and Basecamp links intact, and the thin
+      // table goes.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN parent_task_id TEXT
+          REFERENCES todo_tasks (id) ON DELETE CASCADE;
+        CREATE INDEX IF NOT EXISTS todo_tasks_parent_idx
+          ON todo_tasks (parent_task_id)
+          WHERE parent_task_id IS NOT NULL;
+        INSERT OR IGNORE INTO todo_tasks
+          (id, list_id, parent_task_id, text, completed, completed_at, position,
+           basecamp_id, basecamp_base_text, basecamp_base_completed,
+           created_at, updated_at)
+        SELECT s.id, t.list_id, s.task_id, s.text, s.completed,
+               CASE WHEN s.completed THEN s.updated_at ELSE NULL END,
+               s.position, s.basecamp_id, s.basecamp_base_text,
+               s.basecamp_base_completed, s.created_at, s.updated_at
+          FROM todo_subtasks s
+          JOIN todo_tasks t ON t.id = s.task_id;
+        DROP TABLE todo_subtasks;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (8);
+        "#,
+      )?;
+    }
+
+    if version < 9 {
+      // A due date, in Basecamp's shape: YYYY-MM-DD as text — see Postgres
+      // migration 074. The base column serves the three-copy sync.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN due_on TEXT;
+        ALTER TABLE todo_tasks ADD COLUMN basecamp_base_due_on TEXT;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (9);
+        "#,
+      )?;
+    }
+
+    if version < 10 {
+      // The due date a task was last put in Today for — see Postgres
+      // migration 075.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN due_promoted_on TEXT;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (10);
+        "#,
+      )?;
+    }
+
+    if version < 11 {
+      // A task may have no list — see Postgres migration 077. SQLite cannot
+      // drop NOT NULL in place, so the table is made again without it and
+      // the rows move over, ids intact. Foreign keys are off for the
+      // rebuild: on, dropping the old table would take the assignees with
+      // it. The rename points the assignees' reference at the new table.
+      conn.execute_batch(
+        r#"
+        PRAGMA foreign_keys = OFF;
+        CREATE TABLE todo_tasks_v11 (
+          id TEXT PRIMARY KEY,
+          list_id TEXT REFERENCES todo_lists (id) ON DELETE CASCADE,
+          text TEXT NOT NULL DEFAULT '',
+          notes_html TEXT,
+          completed INTEGER NOT NULL DEFAULT 0,
+          completed_at TEXT,
+          is_favourite INTEGER NOT NULL DEFAULT 0,
+          favourite_position REAL,
+          is_backlog INTEGER NOT NULL DEFAULT 0,
+          is_today INTEGER NOT NULL DEFAULT 0,
+          colour TEXT,
+          expected_duration_minutes INTEGER,
+          time_spent_seconds INTEGER NOT NULL DEFAULT 0,
+          position REAL NOT NULL DEFAULT 0,
+          basecamp_id TEXT,
+          reminders_id TEXT,
+          created_by TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          assignees_updated_at TEXT,
+          basecamp_base_text TEXT,
+          basecamp_base_notes TEXT,
+          basecamp_base_completed INTEGER,
+          is_someday INTEGER NOT NULL DEFAULT 0,
+          parent_task_id TEXT REFERENCES todo_tasks_v11 (id) ON DELETE CASCADE,
+          due_on TEXT,
+          basecamp_base_due_on TEXT,
+          due_promoted_on TEXT
+        );
+        INSERT INTO todo_tasks_v11
+          (id, list_id, text, notes_html, completed, completed_at,
+           is_favourite, favourite_position, is_backlog, is_today, colour,
+           expected_duration_minutes, time_spent_seconds, position,
+           basecamp_id, reminders_id, created_by, created_at, updated_at,
+           assignees_updated_at, basecamp_base_text, basecamp_base_notes,
+           basecamp_base_completed, is_someday, parent_task_id, due_on,
+           basecamp_base_due_on, due_promoted_on)
+        SELECT
+           id, list_id, text, notes_html, completed, completed_at,
+           is_favourite, favourite_position, is_backlog, is_today, colour,
+           expected_duration_minutes, time_spent_seconds, position,
+           basecamp_id, reminders_id, created_by, created_at, updated_at,
+           assignees_updated_at, basecamp_base_text, basecamp_base_notes,
+           basecamp_base_completed, is_someday, parent_task_id, due_on,
+           basecamp_base_due_on, due_promoted_on
+          FROM todo_tasks;
+        DROP TABLE todo_tasks;
+        ALTER TABLE todo_tasks_v11 RENAME TO todo_tasks;
+        CREATE INDEX IF NOT EXISTS todo_tasks_list_idx
+          ON todo_tasks (list_id, completed, position);
+        CREATE UNIQUE INDEX IF NOT EXISTS todo_tasks_basecamp_id_idx
+          ON todo_tasks (list_id, basecamp_id)
+          WHERE basecamp_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS todo_tasks_parent_idx
+          ON todo_tasks (parent_task_id)
+          WHERE parent_task_id IS NOT NULL;
+        PRAGMA foreign_keys = ON;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (11);
+        "#,
+      )?;
+    }
+
+    if version < 12 {
+      // Pictures in notes that Basecamp does not hold — a task on no list,
+      // or on a list Basecamp does not know. The note names one by id on
+      // its tag (see media-store.ts); the web view reads it on the
+      // `todo-media` scheme. The planner keeps the same in its private
+      // bucket.
+      conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS todo_media (
+          id TEXT PRIMARY KEY,
+          content_type TEXT NOT NULL,
+          filename TEXT NOT NULL DEFAULT '',
+          filesize INTEGER NOT NULL,
+          width INTEGER,
+          height INTEGER,
+          bytes BLOB NOT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (12);
+        "#,
+      )?;
+    }
+
+    if version < 13 {
+      // A task with a due date can be shown on the Calendar view, on its
+      // due day. Off until the reader asks for it. See Postgres migration
+      // 083.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN show_on_calendar INTEGER NOT NULL DEFAULT 0;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (13);
+        "#,
+      )?;
+    }
+
+    if version < 14 {
+      // A deleted list is kept, with its tasks, and can be brought back.
+      // See Postgres migration 094.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_lists ADD COLUMN deleted_at TEXT;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (14);
+        "#,
+      )?;
+    }
+
+    if version < 15 {
+      // Somebody on a task only because of one of its subtasks comes off
+      // the task when they have no open subtask left. See Postgres
+      // migration 097, which marks the older assignments the same way.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_task_assignees ADD COLUMN from_step INTEGER NOT NULL DEFAULT 0;
+        UPDATE todo_task_assignees
+           SET from_step = 1
+         WHERE EXISTS (
+           SELECT 1
+             FROM todo_tasks c
+             JOIN todo_task_assignees ca ON ca.task_id = c.id
+            WHERE c.parent_task_id = todo_task_assignees.task_id
+              AND ca.person_id = todo_task_assignees.person_id
+              AND ca.created_at <= datetime(todo_task_assignees.created_at, '+5 seconds')
          );
-      CREATE UNIQUE INDEX IF NOT EXISTS todo_tasks_basecamp_id_idx
-        ON todo_tasks (list_id, basecamp_id)
-        WHERE basecamp_id IS NOT NULL;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (4);
-      "#,
-    )?;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (15);
+        "#,
+      )?;
+    }
+
+    if version < 16 {
+      // A list can be linked to a GitHub repository, and a task to one of
+      // its issues. See Postgres migration 099.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_lists ADD COLUMN github_repo TEXT;
+        ALTER TABLE todo_lists ADD COLUMN github_cursor TEXT;
+        ALTER TABLE todo_lists ADD COLUMN github_etag TEXT;
+        ALTER TABLE todo_tasks ADD COLUMN github_public INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE todo_tasks ADD COLUMN github_repo TEXT;
+        ALTER TABLE todo_tasks ADD COLUMN github_number INTEGER;
+        ALTER TABLE todo_tasks ADD COLUMN github_base TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS todo_tasks_github_issue_idx
+          ON todo_tasks (github_repo, github_number)
+          WHERE github_number IS NOT NULL;
+        ALTER TABLE todo_people ADD COLUMN github_login TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS todo_people_github_login_idx
+          ON todo_people (github_login)
+          WHERE github_login IS NOT NULL;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (16);
+        "#,
+      )?;
+    }
+
+    if version < 17 {
+      // The person's GitHub sign-in, from the device flow
+      // (lib/todo/github-device.ts). The planner signs in as a GitHub App
+      // on its server and has no such table.
+      conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS todo_github_connection (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          access_token TEXT NOT NULL,
+          login TEXT,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (17);
+        "#,
+      )?;
+    }
+
+    if version < 18 {
+      // Review requests as tasks: what a task's GitHub number names, and
+      // the list's poll of open pull requests. See Postgres migration 101.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_lists ADD COLUMN github_pulls_etag TEXT;
+        ALTER TABLE todo_tasks ADD COLUMN github_kind TEXT;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (18);
+        "#,
+      )?;
+    }
+
+    if version < 19 {
+      // A list can be linked to a Google Tasks list, and a task to one of
+      // its tasks (lib/todo/google-link.ts, google-sync.ts). In tables of
+      // their own, not columns: only the desktop app syncs Google Tasks,
+      // so the shared store and Postgres know nothing of it. A row of
+      // todo_google_tasks whose task is gone is a task deleted here: the
+      // next sync deletes it in Google. No foreign key, for that reason.
+      // The sign-in itself is not in this database (google.rs keeps it in
+      // the system's credential store).
+      conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS todo_google_lists (
+          list_id TEXT PRIMARY KEY,
+          account TEXT NOT NULL,
+          google_list_id TEXT NOT NULL,
+          cursor TEXT
+        );
+        CREATE TABLE IF NOT EXISTS todo_google_tasks (
+          task_id TEXT PRIMARY KEY,
+          list_id TEXT NOT NULL,
+          google_id TEXT NOT NULL UNIQUE,
+          base TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS todo_google_tasks_list_idx
+          ON todo_google_tasks (list_id);
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (19);
+        "#,
+      )?;
+    }
+
+    if version < 20 {
+      // The same for Microsoft To Do (lib/todo/microsoft-link.ts,
+      // microsoft-sync.ts): a list linked to a Microsoft list, a task to
+      // one of its tasks, in tables of their own. A row of
+      // todo_microsoft_tasks whose task is gone is a task deleted here.
+      // `cursor` holds Microsoft's delta link, the place the next read of
+      // changes starts. The sign-in is in the system's credential store
+      // (microsoft.rs).
+      conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS todo_microsoft_lists (
+          list_id TEXT PRIMARY KEY,
+          account TEXT NOT NULL,
+          microsoft_list_id TEXT NOT NULL,
+          cursor TEXT
+        );
+        CREATE TABLE IF NOT EXISTS todo_microsoft_tasks (
+          task_id TEXT PRIMARY KEY,
+          list_id TEXT NOT NULL,
+          microsoft_id TEXT NOT NULL UNIQUE,
+          base TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS todo_microsoft_tasks_list_idx
+          ON todo_microsoft_tasks (list_id);
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (20);
+        "#,
+      )?;
+    }
+
+    if version < 21 {
+      // A subtask's place among the cards of the board's Today column.
+      // NULL: not placed yet, so it shows above Today's tasks. See
+      // Postgres migration 123.
+      conn.execute_batch(
+        r#"
+        ALTER TABLE todo_tasks ADD COLUMN today_position REAL;
+        DELETE FROM schema_version;
+        INSERT INTO schema_version (version) VALUES (21);
+        "#,
+      )?;
+    }
+
+    let _ = SCHEMA_VERSION;
+    Ok(())
   }
-
-  if version < 5 && 5 <= last {
-    // What each task last agreed with Basecamp.
-    //
-    // The sync compared the two live copies and let the newer clock win.
-    // That cannot tell "somebody edited this" from "the other side
-    // reformatted it", and Basecamp reformats every push — it keeps its
-    // own subset of HTML and rewrites the rest. So an untouched note read
-    // as an edit, and the newer clock overwrote a real edit with it.
-    //
-    // These three hold the last state both sides are known to have held.
-    // Null means no exchange has been recorded, so nothing needs
-    // backfilling: the sync falls back to the old comparison once and
-    // writes a base as it goes.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN basecamp_base_text TEXT;
-      ALTER TABLE todo_tasks ADD COLUMN basecamp_base_notes TEXT;
-      ALTER TABLE todo_tasks ADD COLUMN basecamp_base_completed INTEGER;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (5);
-      "#,
-    )?;
-  }
-
-  let version: i32 = conn
-    .query_row(
-      "SELECT version FROM schema_version LIMIT 1",
-      [],
-      |row| row.get(0),
-    )
-    .optional()?
-    .unwrap_or(0);
-
-  if version < 6 && 6 <= last {
-    // Someday column: work that is not in the real backlog.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN is_someday INTEGER NOT NULL DEFAULT 0;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (6);
-      "#,
-    )?;
-  }
-
-  if version < 7 && 7 <= last {
-    // Subtasks — Basecamp's "steps", one row per step. The base columns
-    // serve the same three-copy sync the tasks use.
-    conn.execute_batch(
-      r#"
-      CREATE TABLE IF NOT EXISTS todo_subtasks (
-        id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES todo_tasks (id) ON DELETE CASCADE,
-        text TEXT NOT NULL DEFAULT '',
-        completed INTEGER NOT NULL DEFAULT 0,
-        position REAL NOT NULL DEFAULT 0,
-        basecamp_id TEXT,
-        basecamp_base_text TEXT,
-        basecamp_base_completed INTEGER,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      CREATE INDEX IF NOT EXISTS todo_subtasks_task_idx
-        ON todo_subtasks (task_id, position);
-      CREATE UNIQUE INDEX IF NOT EXISTS todo_subtasks_basecamp_idx
-        ON todo_subtasks (task_id, basecamp_id)
-        WHERE basecamp_id IS NOT NULL;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (7);
-      "#,
-    )?;
-  }
-
-  if version < 8 && 8 <= last {
-    // A subtask is a task with a parent — see Postgres migration 066.
-    // The rows move over, ids and Basecamp links intact, and the thin
-    // table goes.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN parent_task_id TEXT
-        REFERENCES todo_tasks (id) ON DELETE CASCADE;
-      CREATE INDEX IF NOT EXISTS todo_tasks_parent_idx
-        ON todo_tasks (parent_task_id)
-        WHERE parent_task_id IS NOT NULL;
-      INSERT OR IGNORE INTO todo_tasks
-        (id, list_id, parent_task_id, text, completed, completed_at, position,
-         basecamp_id, basecamp_base_text, basecamp_base_completed,
-         created_at, updated_at)
-      SELECT s.id, t.list_id, s.task_id, s.text, s.completed,
-             CASE WHEN s.completed THEN s.updated_at ELSE NULL END,
-             s.position, s.basecamp_id, s.basecamp_base_text,
-             s.basecamp_base_completed, s.created_at, s.updated_at
-        FROM todo_subtasks s
-        JOIN todo_tasks t ON t.id = s.task_id;
-      DROP TABLE todo_subtasks;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (8);
-      "#,
-    )?;
-  }
-
-  if version < 9 && 9 <= last {
-    // A due date, in Basecamp's shape: YYYY-MM-DD as text — see Postgres
-    // migration 074. The base column serves the three-copy sync.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN due_on TEXT;
-      ALTER TABLE todo_tasks ADD COLUMN basecamp_base_due_on TEXT;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (9);
-      "#,
-    )?;
-  }
-
-  if version < 10 && 10 <= last {
-    // The due date a task was last put in Today for — see Postgres
-    // migration 075.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN due_promoted_on TEXT;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (10);
-      "#,
-    )?;
-  }
-
-  if version < 11 && 11 <= last {
-    // A task may have no list — see Postgres migration 077. SQLite cannot
-    // drop NOT NULL in place, so the table is made again without it and
-    // the rows move over, ids intact. Foreign keys are off here (see
-    // migrate): on, dropping the old table would take the assignees with
-    // it. The rename points the assignees' reference at the new table.
-    conn.execute_batch(
-      r#"
-      CREATE TABLE todo_tasks_v11 (
-        id TEXT PRIMARY KEY,
-        list_id TEXT REFERENCES todo_lists (id) ON DELETE CASCADE,
-        text TEXT NOT NULL DEFAULT '',
-        notes_html TEXT,
-        completed INTEGER NOT NULL DEFAULT 0,
-        completed_at TEXT,
-        is_favourite INTEGER NOT NULL DEFAULT 0,
-        favourite_position REAL,
-        is_backlog INTEGER NOT NULL DEFAULT 0,
-        is_today INTEGER NOT NULL DEFAULT 0,
-        colour TEXT,
-        expected_duration_minutes INTEGER,
-        time_spent_seconds INTEGER NOT NULL DEFAULT 0,
-        position REAL NOT NULL DEFAULT 0,
-        basecamp_id TEXT,
-        reminders_id TEXT,
-        created_by TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        assignees_updated_at TEXT,
-        basecamp_base_text TEXT,
-        basecamp_base_notes TEXT,
-        basecamp_base_completed INTEGER,
-        is_someday INTEGER NOT NULL DEFAULT 0,
-        parent_task_id TEXT REFERENCES todo_tasks_v11 (id) ON DELETE CASCADE,
-        due_on TEXT,
-        basecamp_base_due_on TEXT,
-        due_promoted_on TEXT
-      );
-      INSERT INTO todo_tasks_v11
-        (id, list_id, text, notes_html, completed, completed_at,
-         is_favourite, favourite_position, is_backlog, is_today, colour,
-         expected_duration_minutes, time_spent_seconds, position,
-         basecamp_id, reminders_id, created_by, created_at, updated_at,
-         assignees_updated_at, basecamp_base_text, basecamp_base_notes,
-         basecamp_base_completed, is_someday, parent_task_id, due_on,
-         basecamp_base_due_on, due_promoted_on)
-      SELECT
-         id, list_id, text, notes_html, completed, completed_at,
-         is_favourite, favourite_position, is_backlog, is_today, colour,
-         expected_duration_minutes, time_spent_seconds, position,
-         basecamp_id, reminders_id, created_by, created_at, updated_at,
-         assignees_updated_at, basecamp_base_text, basecamp_base_notes,
-         basecamp_base_completed, is_someday, parent_task_id, due_on,
-         basecamp_base_due_on, due_promoted_on
-        FROM todo_tasks;
-      DROP TABLE todo_tasks;
-      ALTER TABLE todo_tasks_v11 RENAME TO todo_tasks;
-      CREATE INDEX IF NOT EXISTS todo_tasks_list_idx
-        ON todo_tasks (list_id, completed, position);
-      CREATE UNIQUE INDEX IF NOT EXISTS todo_tasks_basecamp_id_idx
-        ON todo_tasks (list_id, basecamp_id)
-        WHERE basecamp_id IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS todo_tasks_parent_idx
-        ON todo_tasks (parent_task_id)
-        WHERE parent_task_id IS NOT NULL;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (11);
-      "#,
-    )?;
-  }
-
-  if version < 12 && 12 <= last {
-    // Pictures in notes that Basecamp does not hold — a task on no list,
-    // or on a list Basecamp does not know. The note names one by id on
-    // its tag (see media-store.ts); the web view reads it on the
-    // `todo-media` scheme. The planner keeps the same in its private
-    // bucket.
-    conn.execute_batch(
-      r#"
-      CREATE TABLE IF NOT EXISTS todo_media (
-        id TEXT PRIMARY KEY,
-        content_type TEXT NOT NULL,
-        filename TEXT NOT NULL DEFAULT '',
-        filesize INTEGER NOT NULL,
-        width INTEGER,
-        height INTEGER,
-        bytes BLOB NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (12);
-      "#,
-    )?;
-  }
-
-  if version < 13 && 13 <= last {
-    // A task with a due date can be shown on the Calendar view, on its
-    // due day. Off until the reader asks for it. See Postgres migration
-    // 083.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN show_on_calendar INTEGER NOT NULL DEFAULT 0;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (13);
-      "#,
-    )?;
-  }
-
-  if version < 14 && 14 <= last {
-    // A deleted list is kept, with its tasks, and can be brought back.
-    // See Postgres migration 094.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_lists ADD COLUMN deleted_at TEXT;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (14);
-      "#,
-    )?;
-  }
-
-  if version < 15 && 15 <= last {
-    // Somebody on a task only because of one of its subtasks comes off
-    // the task when they have no open subtask left. See Postgres
-    // migration 097, which marks the older assignments the same way.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_task_assignees ADD COLUMN from_step INTEGER NOT NULL DEFAULT 0;
-      UPDATE todo_task_assignees
-         SET from_step = 1
-       WHERE EXISTS (
-         SELECT 1
-           FROM todo_tasks c
-           JOIN todo_task_assignees ca ON ca.task_id = c.id
-          WHERE c.parent_task_id = todo_task_assignees.task_id
-            AND ca.person_id = todo_task_assignees.person_id
-            AND ca.created_at <= datetime(todo_task_assignees.created_at, '+5 seconds')
-       );
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (15);
-      "#,
-    )?;
-  }
-
-  if version < 16 && 16 <= last {
-    // A list can be linked to a GitHub repository, and a task to one of
-    // its issues. See Postgres migration 099.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_lists ADD COLUMN github_repo TEXT;
-      ALTER TABLE todo_lists ADD COLUMN github_cursor TEXT;
-      ALTER TABLE todo_lists ADD COLUMN github_etag TEXT;
-      ALTER TABLE todo_tasks ADD COLUMN github_public INTEGER NOT NULL DEFAULT 0;
-      ALTER TABLE todo_tasks ADD COLUMN github_repo TEXT;
-      ALTER TABLE todo_tasks ADD COLUMN github_number INTEGER;
-      ALTER TABLE todo_tasks ADD COLUMN github_base TEXT;
-      CREATE UNIQUE INDEX IF NOT EXISTS todo_tasks_github_issue_idx
-        ON todo_tasks (github_repo, github_number)
-        WHERE github_number IS NOT NULL;
-      ALTER TABLE todo_people ADD COLUMN github_login TEXT;
-      CREATE UNIQUE INDEX IF NOT EXISTS todo_people_github_login_idx
-        ON todo_people (github_login)
-        WHERE github_login IS NOT NULL;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (16);
-      "#,
-    )?;
-  }
-
-  if version < 17 && 17 <= last {
-    // The person's GitHub sign-in, from the device flow
-    // (lib/todo/github-device.ts). The planner signs in as a GitHub App
-    // on its server and has no such table.
-    conn.execute_batch(
-      r#"
-      CREATE TABLE IF NOT EXISTS todo_github_connection (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        access_token TEXT NOT NULL,
-        login TEXT,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (17);
-      "#,
-    )?;
-  }
-
-  if version < 18 && 18 <= last {
-    // Review requests as tasks: what a task's GitHub number names, and
-    // the list's poll of open pull requests. See Postgres migration 101.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_lists ADD COLUMN github_pulls_etag TEXT;
-      ALTER TABLE todo_tasks ADD COLUMN github_kind TEXT;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (18);
-      "#,
-    )?;
-  }
-
-  if version < 19 && 19 <= last {
-    // A list can be linked to a Google Tasks list, and a task to one of
-    // its tasks (lib/todo/google-link.ts, google-sync.ts). In tables of
-    // their own, not columns: only the desktop app syncs Google Tasks,
-    // so the shared store and Postgres know nothing of it. A row of
-    // todo_google_tasks whose task is gone is a task deleted here: the
-    // next sync deletes it in Google. No foreign key, for that reason.
-    // The sign-in itself is not in this database (google.rs keeps it in
-    // the system's credential store).
-    conn.execute_batch(
-      r#"
-      CREATE TABLE IF NOT EXISTS todo_google_lists (
-        list_id TEXT PRIMARY KEY,
-        account TEXT NOT NULL,
-        google_list_id TEXT NOT NULL,
-        cursor TEXT
-      );
-      CREATE TABLE IF NOT EXISTS todo_google_tasks (
-        task_id TEXT PRIMARY KEY,
-        list_id TEXT NOT NULL,
-        google_id TEXT NOT NULL UNIQUE,
-        base TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS todo_google_tasks_list_idx
-        ON todo_google_tasks (list_id);
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (19);
-      "#,
-    )?;
-  }
-
-  if version < 20 && 20 <= last {
-    // The same for Microsoft To Do (lib/todo/microsoft-link.ts,
-    // microsoft-sync.ts): a list linked to a Microsoft list, a task to
-    // one of its tasks, in tables of their own. A row of
-    // todo_microsoft_tasks whose task is gone is a task deleted here.
-    // `cursor` holds Microsoft's delta link, the place the next read of
-    // changes starts. The sign-in is in the system's credential store
-    // (microsoft.rs).
-    conn.execute_batch(
-      r#"
-      CREATE TABLE IF NOT EXISTS todo_microsoft_lists (
-        list_id TEXT PRIMARY KEY,
-        account TEXT NOT NULL,
-        microsoft_list_id TEXT NOT NULL,
-        cursor TEXT
-      );
-      CREATE TABLE IF NOT EXISTS todo_microsoft_tasks (
-        task_id TEXT PRIMARY KEY,
-        list_id TEXT NOT NULL,
-        microsoft_id TEXT NOT NULL UNIQUE,
-        base TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS todo_microsoft_tasks_list_idx
-        ON todo_microsoft_tasks (list_id);
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (20);
-      "#,
-    )?;
-  }
-
-  if version < 21 && 21 <= last {
-    // A subtask's place among the cards of the board's Today column.
-    // NULL: not placed yet, so it shows above Today's tasks. See
-    // Postgres migration 123.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN today_position REAL;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (21);
-      "#,
-    )?;
-  }
-
-  if version < 22 && 22 <= last {
-    // A task can have a time on its due day: "HH:MM", no zone. NULL for
-    // every task until the reader gives one a time, and a task with NULL
-    // is as it was before. See Postgres migration 127.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN due_time TEXT;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (22);
-      "#,
-    )?;
-  }
-
-  if version < 23 && 23 <= last {
-    // A task's time can have a time zone. NULL for a time that is the
-    // same wherever the reader is, as every time was before. See Postgres
-    // migration 129.
-    conn.execute_batch(
-      r#"
-      ALTER TABLE todo_tasks ADD COLUMN due_zone TEXT;
-      DELETE FROM schema_version;
-      INSERT INTO schema_version (version) VALUES (23);
-      "#,
-    )?;
-  }
-
-  conn.commit()?;
-  Ok(())
 }
 
 /// One statement from the TypeScript store: portable SQL plus its parameters.
@@ -1001,122 +916,5 @@ mod bridge_tests {
     assert_eq!(deleted["rows"][0]["list_id"], json!("list-1"));
 
     let _ = std::fs::remove_file(&path);
-  }
-}
-
-#[cfg(test)]
-mod upgrade_tests {
-  use super::*;
-  use rusqlite::params;
-  use std::sync::Barrier;
-  use uuid::Uuid;
-
-  /// A file for one test, gone when the test is over.
-  struct TestFile(PathBuf);
-
-  impl TestFile {
-    fn new() -> Self {
-      Self(std::env::temp_dir().join(format!("todo-upgrade-test-{}.sqlite3", Uuid::new_v4())))
-    }
-  }
-
-  impl Drop for TestFile {
-    fn drop(&mut self) {
-      for end in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{end}", self.0.display()));
-      }
-    }
-  }
-
-  /// A board as version `at` had it: a list, a task with a step, and a
-  /// person on each.
-  fn board_at(at: i32) -> TestFile {
-    let file = TestFile::new();
-    let db = TodoDb::open_at(&file.0, at).expect("make an old board");
-    let conn = db.conn.lock();
-    conn
-      .execute_batch(
-        "INSERT INTO todo_lists (id, name, position) VALUES ('shed', 'Shed', 1);
-         INSERT INTO todo_people (id, name, position) VALUES ('sam', 'Sam', 1);
-         INSERT INTO todo_tasks (id, list_id, text, notes_html, time_spent_seconds, position)
-           VALUES ('fence', 'shed', 'Mend the fence æøå', '<b>Two</b> planks', 754, 1.5);
-         INSERT INTO todo_task_assignees (task_id, person_id) VALUES ('fence', 'sam');",
-      )
-      .expect("fill the old board");
-    drop(conn);
-    file
-  }
-
-  fn count(conn: &Connection, sql: &str) -> i64 {
-    conn.query_row(sql, [], |row| row.get(0)).expect(sql)
-  }
-
-  fn check_board(db: &TodoDb, from: i32) {
-    let conn = db.conn.lock();
-    let task: (String, String, i64, f64) = conn
-      .query_row(
-        "SELECT text, notes_html, time_spent_seconds, position FROM todo_tasks WHERE id = 'fence'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-      )
-      .expect("the task");
-    assert_eq!(task, ("Mend the fence æøå".into(), "<b>Two</b> planks".into(), 754, 1.5), "from {from}");
-    assert_eq!(count(&conn, "SELECT count(*) FROM todo_task_assignees WHERE person_id = 'sam'"), 1, "assignee, from {from}");
-    assert_eq!(version_of(&conn).unwrap(), SCHEMA_VERSION, "from {from}");
-    assert_eq!(count(&conn, "SELECT count(*) FROM pragma_foreign_key_check"), 0, "from {from}");
-    assert_eq!(count(&conn, "PRAGMA foreign_keys"), 1, "foreign keys are on again, from {from}");
-  }
-
-  #[test]
-  fn a_board_of_each_older_version_keeps_what_it_has() {
-    for from in 1..=SCHEMA_VERSION {
-      let file = board_at(from);
-      check_board(&TodoDb::open(&file.0).unwrap_or_else(|err| panic!("from {from}: {err}")), from);
-      check_board(&TodoDb::open(&file.0).expect("open again"), from);
-    }
-  }
-
-  #[test]
-  fn a_step_that_fails_leaves_the_board_as_it_was() {
-    let file = board_at(21);
-    // Step 23 cannot add this column again, after step 22 has done its part.
-    let conn = Connection::open(&file.0).unwrap();
-    conn.execute_batch("ALTER TABLE todo_tasks ADD COLUMN due_zone TEXT").unwrap();
-    assert!(TodoDb::open(&file.0).is_err());
-    assert_eq!(version_of(&conn).unwrap(), 21);
-    let has = "SELECT count(*) FROM pragma_table_info('todo_tasks') WHERE name = 'due_time'";
-    assert_eq!(count(&conn, has), 0, "step 22 is taken back too");
-    // With the cause gone, it opens.
-    conn.execute_batch("ALTER TABLE todo_tasks DROP COLUMN due_zone").unwrap();
-    check_board(&TodoDb::open(&file.0).expect("open"), 21);
-  }
-
-  #[test]
-  fn two_apps_can_open_an_old_board_at_the_same_moment() {
-    for _ in 0..40 {
-      let file = board_at(21);
-      // As the stores have it: 3.4.1 did not use WAL.
-      Connection::open(&file.0).unwrap().execute_batch("PRAGMA journal_mode = DELETE").unwrap();
-      let start = Barrier::new(2);
-      std::thread::scope(|scope| {
-        for _ in 0..2 {
-          scope.spawn(|| {
-            start.wait();
-            check_board(&TodoDb::open(&file.0).expect("open beside the other app"), 21);
-          });
-        }
-      });
-    }
-  }
-
-  #[test]
-  fn a_board_that_is_up_to_date_opens_while_the_other_app_writes() {
-    let file = board_at(SCHEMA_VERSION);
-    let mut other = Connection::open(&file.0).unwrap();
-    let writing = other.transaction_with_behavior(TransactionBehavior::Immediate).unwrap();
-    writing.execute("UPDATE todo_tasks SET position = ?1", params![2.5]).unwrap();
-    let start = Instant::now();
-    check_board(&TodoDb::open(&file.0).expect("open"), SCHEMA_VERSION);
-    assert!(start.elapsed() < Duration::from_secs(2), "it does not wait for the write");
   }
 }

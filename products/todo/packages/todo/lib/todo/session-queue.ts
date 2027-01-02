@@ -68,34 +68,3 @@ export function sessionTasksFromBoard<T extends Pick<TodoTask, "id" | "completed
     .filter((task): task is T => Boolean(task?.completed));
   return [...open, ...done];
 }
-
-/**
- * The task a focus window goes on to when its task is ticked in the
- * session: the first open one after it, else the first open one before
- * it. Null when the session has nothing left, or when that task has a
- * window of its own already (two windows would show one task).
- */
-export function nextSessionTaskAfter<T extends Pick<TodoTask, "id" | "completed">>(
-  sessionTasks: T[],
-  doneId: string,
-  focusedIds: ReadonlySet<string>
-): T | null {
-  const at = sessionTasks.findIndex((task) => task.id === doneId);
-  if (at < 0) return null;
-  const order = [...sessionTasks.slice(at + 1), ...sessionTasks.slice(0, at)];
-  const next = order.find((task) => !task.completed && task.id !== doneId);
-  if (!next || focusedIds.has(next.id)) return null;
-  return next;
-}
-
-/** nextSessionTaskAfter, from the session's ids and the board as it is. */
-export function nextFocusInSession<T extends Pick<TodoTask, "id" | "completed">>(
-  ids: string[] | null,
-  todayColumn: T[],
-  tasks: T[],
-  doneId: string,
-  focusedIds: ReadonlySet<string>
-): T | null {
-  if (!ids) return null;
-  return nextSessionTaskAfter(sessionTasksFromBoard(ids, todayColumn, tasks), doneId, focusedIds);
-}

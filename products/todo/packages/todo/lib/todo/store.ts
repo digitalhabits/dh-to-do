@@ -2,10 +2,6 @@ import { PlanError } from "@/lib/todo/plan-error";
 
 import { todoDb, type SqlStatement } from "./db-driver";
 import { normalizeGithubLogin, normalizeGithubRepo } from "./github-names";
-import { readDueTime } from "./due-time";
-import { readDueZone } from "./due-zone";
-import { DUE_TIME_COLUMN, DUE_ZONE_COLUMN, writeTaskRow } from "./task-row-write";
-import { isoStamp } from "./stamp";
 import { randomUUID } from "./uuid";
 import {
   isTodoPersonSourceKind,
@@ -133,11 +129,10 @@ function rowToTask(row: Row, assigneeIds: string[] = []): TodoTask {
     text: row.text as string,
     notesHtml: (row.notes_html as string | null) ?? null,
     dueOn: (row.due_on as string | null) ?? null,
-    // A board read before its migration has no such column: no time.
-    dueTime: row.due_on ? readDueTime(row.due_time) : null,
-    dueZone: row.due_on && row.due_time ? readDueZone(row.due_zone) : null,
     completed: Boolean(row.completed),
-    completedAt: row.completed_at ? isoStamp(row.completed_at) : null,
+    completedAt: row.completed_at
+      ? new Date(row.completed_at as string).toISOString()
+      : null,
     isFavourite: Boolean(row.is_favourite),
     favouritePosition:
       row.favourite_position == null ? null : Number(row.favourite_position),
@@ -164,7 +159,7 @@ function rowToTask(row: Row, assigneeIds: string[] = []): TodoTask {
     githubKind: (row.github_kind as string | null) ?? null,
     parentTaskId: (row.parent_task_id as string | null) ?? null,
     createdBy: (row.created_by as string | null) ?? null,
-    createdAt: isoStamp(row.created_at),
+    createdAt: new Date(row.created_at as string).toISOString(),
   };
 }
 
@@ -546,7 +541,7 @@ export async function listDeletedTodoLists(): Promise<DeletedTodoList[]> {
     id: row.id as string,
     name: row.name as string,
     emoji: (row.emoji as string | null) ?? null,
-    deletedAt: isoStamp(row.deleted_at),
+    deletedAt: String(row.deleted_at),
     openCount: Number(row.open_count),
     doneCount: Number(row.done_count),
   }));
@@ -784,17 +779,6 @@ function taskUpdateSets(patch: TodoTaskPatch) {
     // the task in Today for it.
     set("due_promoted_on", patch.isToday === true ? patch.dueOn : null);
   }
-  // The time is of the due day: with the day taken away there is none.
-  // Written only when the patch names it or takes the day, so a write that
-  // does neither never names the column.
-  if (patch.dueTime !== undefined || patch.dueOn === null) {
-    set(DUE_TIME_COLUMN, patch.dueOn === null ? null : readDueTime(patch.dueTime));
-  }
-  // The zone is of the time, by the same rule.
-  const timeGone = patch.dueOn === null || patch.dueTime === null;
-  if (patch.dueZone !== undefined || timeGone) {
-    set(DUE_ZONE_COLUMN, timeGone ? null : readDueZone(patch.dueZone));
-  }
   if (patch.completed !== undefined) {
     set("completed", patch.completed);
     sets.push(`completed_at = ${patch.completed ? "NOW()" : "NULL"}`);
@@ -830,6 +814,43 @@ function taskUpdateSets(patch: TodoTaskPatch) {
   if (patch.todayPosition !== undefined) set("today_position", patch.todayPosition);
   if (patch.remindersId !== undefined) set("reminders_id", patch.remindersId);
   return { sets, values };
+}
+
+/**
+ * The write answers with the row it wrote.
+ *
+ * This used to write, and then read the task back to return it — three
+ * round trips for a flag nobody was waiting to see again, over a pool
+ * that holds one connection. `RETURNING` is the same row for the price of
+ * the write.
+ *
+ * The assignees are the one part not in that row. When they were just
+ * written we already know them, because setting them answers with them;
+ * only an edit that leaves them alone has to ask.
+ */
+async function writeTaskRow(
+  id: string,
+  sets: string[],
+  values: unknown[]
+): Promise<Row | undefined> {
+  let row: Row | undefined;
+  if (sets.length) {
+    values.push(id);
+    const { rows } = await todoDb().query(
+      `UPDATE todo_tasks SET ${sets.join(", ")}, updated_at = NOW()
+       WHERE id = $${values.length}
+       RETURNING *`,
+      values
+    );
+    row = rows[0];
+  } else {
+    const { rows } = await todoDb().query(
+      "SELECT * FROM todo_tasks WHERE id = $1",
+      [id]
+    );
+    row = rows[0];
+  }
+  return row;
 }
 
 /** Postgres before migration 097, which adds `from_step`. */
@@ -1375,20 +1396,6 @@ export async function importTodoBackup(
         Boolean(task.showOnCalendar) && dueOn != null,
       ],
     });
-    // The time, in a write of its own and only for a task that has one:
-    // an INSERT that named the column would fail for every task on a board
-    // from before migration 127.
-    const dueTime = dueOn ? readDueTime(task.dueTime) : null;
-    if (dueTime) {
-      statements.push({
-        sql: "UPDATE todo_tasks SET due_time = $1 WHERE id = $2",
-        params: [dueTime, newId],
-      });
-      const dueZone = readDueZone(task.dueZone);
-      if (dueZone) {
-        statements.push({ sql: "UPDATE todo_tasks SET due_zone = $1 WHERE id = $2", params: [dueZone, newId] });
-      }
-    }
     counts.tasks += 1;
   };
 

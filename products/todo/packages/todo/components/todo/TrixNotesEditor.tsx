@@ -504,34 +504,22 @@ export function TrixNotesEditor({
   const ownValues = React.useRef<Set<string>>(new Set());
   /** The newest value, for the editor that loads after the first render. */
   const valueRef = React.useRef(value);
-  React.useInsertionEffect(() => {
-    valueRef.current = value;
-  });
+  valueRef.current = value;
   const cleanupRef = React.useRef<(() => void) | null>(null);
   /** Pictures Basecamp has not answered for yet. A save waits on these. */
   const pending = React.useRef(0);
   /** This editor's own reader, to tell whose is in the shared slot. */
   const readerRef = React.useRef<(() => string) | null>(null);
   const onPendingRef = React.useRef(onPendingChange);
-  React.useInsertionEffect(() => {
-    onPendingRef.current = onPendingChange;
-  });
+  onPendingRef.current = onPendingChange;
   const onChangeRef = React.useRef(onChange);
-  React.useInsertionEffect(() => {
-    onChangeRef.current = onChange;
-  });
+  onChangeRef.current = onChange;
   const onDoneRef = React.useRef(onDone);
-  React.useInsertionEffect(() => {
-    onDoneRef.current = onDone;
-  });
+  onDoneRef.current = onDone;
   const resolveRef = React.useRef(resolveImageSrc);
-  React.useInsertionEffect(() => {
-    resolveRef.current = resolveImageSrc;
-  });
+  resolveRef.current = resolveImageSrc;
   const uploadRef = React.useRef(uploadImage);
-  React.useInsertionEffect(() => {
-    uploadRef.current = uploadImage;
-  });
+  uploadRef.current = uploadImage;
 
   const reactId = React.useId();
   const inputId = tameId(reactId, "input");
@@ -563,26 +551,24 @@ export function TrixNotesEditor({
   const openLightboxRef = React.useRef<((image: HTMLImageElement) => void) | null>(
     null
   );
-  React.useInsertionEffect(() => {
-    openLightboxRef.current = (image) => {
-      const editor = editorRef.current;
-      const all = editor
-        ? [...editor.querySelectorAll<HTMLImageElement>("figure.attachment img")]
-        : [image];
-      const items = all.map((el) => ({
-        src: el.src,
-        // Its caption, as under the picture; the file name when it has none.
-        name:
-          readAttachmentCaption(el.closest("figure")) ||
-          readAttachmentFilename(el.closest("figure")),
-      }));
-      const index = Math.max(
-        0,
-        all.findIndex((el) => el === image)
-      );
-      setLightbox({ items: items.length ? items : [{ src: image.src, name: "" }], index });
-    };
-  });
+  openLightboxRef.current = (image) => {
+    const editor = editorRef.current;
+    const all = editor
+      ? [...editor.querySelectorAll<HTMLImageElement>("figure.attachment img")]
+      : [image];
+    const items = all.map((el) => ({
+      src: el.src,
+      // Its caption, as under the picture; the file name when it has none.
+      name:
+        readAttachmentCaption(el.closest("figure")) ||
+        readAttachmentFilename(el.closest("figure")),
+    }));
+    const index = Math.max(
+      0,
+      all.findIndex((el) => el === image)
+    );
+    setLightbox({ items: items.length ? items : [{ src: image.src, name: "" }], index });
+  };
 
   /* Escape closes it; the arrows walk the note's pictures. Bound while it
      is open, so the keys mean nothing the rest of the time. */

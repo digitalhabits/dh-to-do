@@ -297,15 +297,11 @@ export async function setFocusPopoutHeight(height: number, maxWidth?: number): P
   }
 }
 
-/**
- * Hide the focus panel (called from inside it). The app's main window comes
- * to the front, unless `quiet`: then the reader is in another app. An older
- * shell build does not know `quiet` and brings the window up.
- */
-export async function closeFocusPopout(quiet = false): Promise<void> {
+/** Hide the focus panel (called from inside it). */
+export async function closeFocusPopout(): Promise<void> {
   const invoke = tauriInvoke();
   if (!invoke) throw new Error("Not running in the desktop app");
-  await invoke("close_focus_popout", { quiet });
+  await invoke("close_focus_popout");
 }
 
 /** Hand the running focus session to a fullscreen window (from the panel). */

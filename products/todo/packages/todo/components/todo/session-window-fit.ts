@@ -141,33 +141,6 @@ async function glideWindow(
   }
 }
 
-/** Below this window width the planner hides its rail (NARROW_NAV_QUERY). */
-const RAIL_HIDES_BELOW = 768;
-
-/**
- * The planner's rail, pinned open, stands beside the session and is part of
- * the window width the session asks for. But a window that narrow hides the
- * rail, and the session then has the rail's width too: the slim window came
- * out a rail wider than its column. So that width comes off again. A rail
- * that is already hidden (fixed, or not there, as in the To-Do app) takes
- * no width and changes nothing.
- */
-function withoutDockedRail(width: number, windowWidth: number): number {
-  // A split-view tile is a frame: the rail is in the window around it.
-  let top: Window = window;
-  try {
-    if (window.top?.document) top = window.top;
-  } catch {
-    // Another origin: no rail of ours.
-  }
-  const rail = top.document.querySelector("[data-app-header]");
-  if (!rail || top.getComputedStyle(rail).position === "fixed") return width;
-  // The rail's pixels in the window's points: the page zoom can differ.
-  const points = rail.getBoundingClientRect().width * (windowWidth / (top.innerWidth || windowWidth));
-  const narrower = Math.ceil(width - points);
-  return narrower < RAIL_HIDES_BELOW ? narrower : width;
-}
-
 /** A pause after the last resize, so full screen has settled. */
 const FULL_SCREEN_SETTLE_MS = 250;
 
@@ -249,14 +222,11 @@ export function useSessionWindowFit(
         if (!bounds || !area || left) return;
         const width = Math.min(
           area.width,
-          withoutDockedRail(
-            windowWidthFor(
-              bounds.width,
-              session.offsetWidth,
-              session.getBoundingClientRect().width,
-              columnWidth
-            ),
-            bounds.width
+          windowWidthFor(
+            bounds.width,
+            session.offsetWidth,
+            session.getBoundingClientRect().width,
+            columnWidth
           )
         );
         // Already narrow, or back from full screen into the slim window.

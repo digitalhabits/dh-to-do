@@ -177,13 +177,6 @@ export function TodoFocusPanel({
   /* The window itself, for the Tab walk over its buttons. */
   const shellRef = React.useRef<HTMLDivElement | null>(null);
   const barRef = React.useRef<HTMLDivElement | null>(null);
-  /*
-    The pointer is over the bar: shows its buttons, hides the timer. Kept
-    here, not with CSS :hover. The shell hides this window and keeps it, and
-    a window hidden under the pointer (a click on its own Done button) never
-    hears the pointer leave, so :hover stayed on into the next session.
-  */
-  const [barHovered, setBarHovered] = React.useState(false);
   const nameRef = React.useRef<HTMLDivElement | null>(null);
   const switchMenuRef = React.useRef<HTMLDivElement | null>(null);
   const notesRef = React.useRef<HTMLDivElement | null>(null);
@@ -251,7 +244,6 @@ export function TodoFocusPanel({
         .then((loaded) => {
           if (persistedRef.current.taskId !== id) return;
           const current = loaded.tasks.find((candidate) => candidate.id === id);
-          openAtStartRef.current = current && !current.completed ? id : null;
           const handedOver = Math.floor(elapsedMs / 1000);
           persistedRef.current = {
             taskId: id,
@@ -346,9 +338,6 @@ export function TodoFocusPanel({
       setSwitchOpen(false);
       setResetToast(null);
       setClosed(false);
-      // A new session starts with the buttons hidden. A pointer that is
-      // really on the bar turns them on again when it moves.
-      setBarHovered(false);
       beginSession(payload.taskId, payload.elapsedMs || 0);
       // The [taskId] effect announces a new task. A reopen of the same task
       // must announce too, because closing announced the end.
@@ -380,16 +369,6 @@ export function TodoFocusPanel({
    * filled with 404s and nothing said which task or why.
    */
   const goneRef = React.useRef<string | null>(null);
-  /**
-   * The task that was open when this window took it, or null. To-Do, the
-   * Calendar and the Planner can show the same board, and the channel does
-   * not go from one app to another. So a tick in another app is seen in the
-   * answer to the next save. A task that was done from the start is left
-   * alone: the reader chose to time it.
-   */
-  const openAtStartRef = React.useRef<string | null>(null);
-  /** The newest closeWindow, for the save above it. */
-  const doneElsewhereRef = React.useRef<() => void>(() => {});
 
   const persistTime = React.useCallback(
     async (extra?: { completed?: boolean }) => {
@@ -404,13 +383,8 @@ export function TodoFocusPanel({
         timeSpentSeconds: baseSpent + elapsed,
         ...(extra?.completed ? { completed: true } : {}),
       })
-        .then((json) => {
+        .then(() => {
           channelRef.current?.postMessage({ type: "task-updated" });
-          const saved = json?.task as TodoTask | undefined;
-          if (saved?.completed && !extra?.completed && openAtStartRef.current === id) {
-            openAtStartRef.current = null;
-            if (!closedRef.current) doneElsewhereRef.current();
-          }
         })
         .catch((err: unknown) => {
           const said = err instanceof Error ? err.message : String(err);
@@ -539,13 +513,12 @@ export function TodoFocusPanel({
     channelRef.current?.postMessage({ type: "focus-ended", taskId });
   }
 
-  /** `quiet` leaves the app's main window where it is. */
-  async function closeWindow(quiet = false) {
+  async function closeWindow() {
     setClosed(true);
     announceFocusEnded();
     if (isNativeShell()) {
       // Do not await — hide must feel instant (redd-do sends IPC and returns).
-      void closeFocusPopout(quiet).catch(() => {
+      void closeFocusPopout().catch(() => {
         window.close();
       });
       return;
@@ -586,12 +559,6 @@ export function TodoFocusPanel({
   async function exitFocus() {
     await saveThenClose();
   }
-
-  React.useEffect(() => {
-    // The reader is in the other app, so this one stays behind it. The time
-    // was saved just now.
-    doneElsewhereRef.current = () => void (fullscreen ? exitFocus() : closeWindow(true));
-  });
 
   async function completeTask() {
     /*
@@ -702,7 +669,6 @@ export function TodoFocusPanel({
         taskId: next.id,
         baseSpent: next.timeSpentSeconds,
       };
-      openAtStartRef.current = next.completed ? null : next.id;
       channelRef.current?.postMessage({ type: "focus-ended", taskId });
       setTaskId(next.id);
       setTitleHint(next.text);
@@ -935,15 +901,7 @@ export function TodoFocusPanel({
           onPointerDown={startPanelDrag}
           onClickCapture={swallowClickAfterDrag}
         >
-          <div
-            className={`focus-bar${barHovered ? " is-hovered" : ""}`}
-            ref={barRef}
-            onPointerEnter={() => setBarHovered(true)}
-            onPointerMove={() => {
-              if (!barHovered) setBarHovered(true);
-            }}
-            onPointerLeave={() => setBarHovered(false)}
-          >
+          <div className="focus-bar" ref={barRef}>
             <div
               className="focus-task-name"
               ref={nameRef}
@@ -955,9 +913,6 @@ export function TodoFocusPanel({
                       WebkitBoxOrient: "vertical",
                       WebkitLineClamp: nameLines,
                       overflow: "hidden",
-                      // One line: cut inside a word. Cut between words, a
-                      // long next word leaves the end of the bar empty.
-                      wordBreak: nameLines === 1 ? "break-all" : undefined,
                     }
                   : undefined
               }
@@ -1049,7 +1004,7 @@ export function TodoFocusPanel({
               </div>
               <button
                 className="exit-focus-btn"
-                title={t("exitFocusMode")}
+                title="Exit focus mode"
                 onClick={() => {
                   // Home is the list. The planner can be on other tiles by
                   // now: it puts To-Do back on one. See NativeShowTodo.

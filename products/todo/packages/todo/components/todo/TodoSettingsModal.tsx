@@ -2,13 +2,10 @@
 
 import type { DeletedListTask, DeletedTodoList } from "@/lib/todo/store";
 import * as React from "react";
-import { createPortal } from "react-dom";
 
-import { CalendarPrefsRows } from "@/components/todo/CalendarPrefsRows";
 import { DeletedListsRow } from "@/components/todo/settings-deleted-lists";
 import { SettingsGithubRow } from "@/components/todo/settings-github-row";
 import { SettingsGoogleRow } from "@/components/todo/settings-google-row";
-import { SettingsHolidays } from "@/components/todo/settings-holidays";
 import { SettingsMicrosoftRow } from "@/components/todo/settings-microsoft-row";
 import { useClearWindowButtons } from "@/components/todo/use-clear-window-buttons";
 import { SECTION_TITLE, useSettingsPage } from "@/components/todo/use-settings-page";
@@ -53,14 +50,6 @@ import {
   todoHostApi,
 } from "@/lib/todo/standalone-api";
 import { storeReviewLink } from "@/lib/todo/store-review-link";
-import {
-  readWeekStart,
-  WEEK_START_CHOICES,
-  writeWeekStart,
-  type WeekStart,
-} from "@/lib/todo/calendar-week-start";
-
-const SUPPORT_URL = "https://digitalhabits.org/support";
 
 export const REMINDERS_CONNECTED_KEY = "redd-plan-todo-reminders";
 
@@ -171,7 +160,6 @@ export function TodoSettingsModal({
   loadDeletedListTasks,
   onRestoreList,
   onDeleteListForever,
-  calendarOnly = false,
 }: {
   t: (key: string) => string;
   lang: TodoLang;
@@ -207,19 +195,12 @@ export function TodoSettingsModal({
   onRestoreList?: (id: string) => Promise<void>;
   /** A deleted list gone for good, with its tasks. */
   onDeleteListForever?: (id: string) => Promise<void>;
-  /**
-   * The Calendar app: only what the calendar uses (language, theme, zoom).
-   * The board's features, the task integrations and the backup of tasks
-   * are the To-Do app's, and stay there.
-   */
-  calendarOnly?: boolean;
 }) {
   const [langOpen, setLangOpen] = React.useState(false);
   /** Which edge the Today view's slim window goes to. A setting of this
       Mac's app alone, so it lives here and not in the page's state. */
   const showSessionSide = React.useMemo(() => sessionSideApplies(), []);
   const [sessionSide, setSessionSide] = React.useState<SessionSide>(() => readSessionSide());
-  const [weekStart, setWeekStart] = React.useState<WeekStart>(() => readWeekStart());
   const langPickerRef = React.useRef<HTMLDivElement>(null);
   // The language list closes on a press anywhere else, and on Escape (which
   // then does not also close Settings). Before Settings was a page, a press
@@ -260,8 +241,7 @@ export function TodoSettingsModal({
     isStandaloneTodo() &&
     Boolean((window as unknown as { __TODO_USAGE_PING__?: string }).__TODO_USAGE_PING__);
   const otherLang: TodoLang = lang === "da" ? "en" : "da";
-  const { overlayRef, scrollRef, wide, current, sections, goTo } = useSettingsPage(onClose, showUsageSwitch, calendarOnly);
-  const drawer = useCalendarSettingsDrawer(calendarOnly);
+  const page = useSettingsPage(onClose, showUsageSwitch);
 
   React.useEffect(() => {
     try {
@@ -388,15 +368,6 @@ export function TodoSettingsModal({
           {t("writeReview")}
         </button>
       ) : null}
-      {/* The line that our other tools have at their foot, with its heart. */}
-      {isStandaloneTodo() ? (
-        <a className="settings-page-support" href={SUPPORT_URL} target="_blank" rel="noopener noreferrer">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 20.3 4.2 12.6a5 5 0 0 1 7.1-7.1l.7.7.7-.7a5 5 0 0 1 7.1 7.1z" />
-          </svg>
-          <span>{t("supportCentre")}</span>
-        </a>
-      ) : null}
       {appVersion ? (
         <div className="settings-page-version">
           {t("yourVersion")} {appVersion}
@@ -405,37 +376,15 @@ export function TodoSettingsModal({
     </div>
   );
 
-  const sheet = (
+  return (
     <div
       id="settings-modal"
-      ref={overlayRef}
-      className={
-        drawer
-          ? "settings-drawer"
-          : `modal-overlay settings-page${wide ? " is-wide" : ""}`
-      }
-      style={drawer ? { top: drawer.top } : undefined}
-      role={drawer ? "complementary" : undefined}
-      aria-label={drawer ? t("settings") : undefined}
+      ref={page.overlayRef}
+      className={`modal-overlay settings-page${page.wide ? " is-wide" : ""}`}
     >
       <div className="modal-content">
-        {drawer ? (
-          <div className="settings-drawer-header">
-            <span className="settings-drawer-title">{t("settings")}</span>
-            <button
-              type="button"
-              className="settings-drawer-close"
-              aria-label="Close"
-              onClick={onClose}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 6l12 12M18 6L6 18" />
-              </svg>
-            </button>
-          </div>
-        ) : (
-        /* Its empty part moves the window: on Windows there is no
-           system title bar above it. */
+        {/* Its empty part moves the window: on Windows there is no
+            system title bar above it. */}
         <div className="settings-sheet-header" ref={sheetHeaderRef} data-tauri-drag-region>
           {/* The chevron and the word are one button: a press on
               "Settings" goes back too. */}
@@ -451,19 +400,18 @@ export function TodoSettingsModal({
             <span className="settings-sheet-title">{t("settings")}</span>
           </button>
         </div>
-        )}
         <div className="settings-page-panes">
           {/* The sections, beside the page when it is wide enough. A press
               goes to one; the one being read is marked. */}
           <nav className="settings-page-nav" aria-label={t("settings")}>
             <div className="settings-page-nav-items">
-              {sections.map((id) => (
+              {page.sections.map((id) => (
                 <button
                   key={id}
                   type="button"
-                  className={`settings-page-nav-item${current === id ? " is-current" : ""}`}
-                  aria-current={current === id ? "true" : undefined}
-                  onClick={() => goTo(id)}
+                  className={`settings-page-nav-item${page.current === id ? " is-current" : ""}`}
+                  aria-current={page.current === id ? "true" : undefined}
+                  onClick={() => page.goTo(id)}
                 >
                   {t(SECTION_TITLE[id])}
                 </button>
@@ -471,7 +419,7 @@ export function TodoSettingsModal({
             </div>
             {feedback}
           </nav>
-          <div className="settings-sheet-body" ref={scrollRef}>
+          <div className="settings-sheet-body" ref={page.scrollRef}>
           <div className="settings-stack">
             <section className="settings-section" data-settings-section="general">
               <h2 className="settings-page-heading">{t("settingsGeneral")}</h2>
@@ -562,35 +510,6 @@ export function TodoSettingsModal({
                     </div>
                   </div>
 
-                  {/* Only with the calendar: nothing else has weeks. */}
-                  {calendarOnly || planEnabled ? (
-                    <div className="settings-row">
-                      <label className="settings-row-label" htmlFor="week-start-select">
-                        {t("weekStart")}
-                      </label>
-                      <div className="settings-row-control">
-                        <select
-                          id="week-start-select"
-                          className="settings-select"
-                          value={weekStart}
-                          onChange={(e) => {
-                            const day = Number(e.target.value) as WeekStart;
-                            setWeekStart(day);
-                            writeWeekStart(day);
-                          }}
-                        >
-                          {WEEK_START_CHOICES.map((day) => (
-                            <option key={day} value={day}>
-                              {t(day === 1 ? "weekStartMonday" : day === 0 ? "weekStartSunday" : "weekStartSaturday")}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {calendarOnly || planEnabled ? <CalendarPrefsRows t={t} lang={lang} /> : null}
-
                   <div className="settings-row">
                     <span className="settings-row-label">{t("zoomLevel")}</span>
                     <div className="settings-row-control">
@@ -616,8 +535,6 @@ export function TodoSettingsModal({
                     </div>
                   </div>
 
-                  {/* Task cards are the board's: the Calendar app has none. */}
-                  {calendarOnly ? null : (
                   <div className="settings-row">
                     <span className="settings-row-label" id="cards-density-label">{t("cardsDensity")}</span>
                     <div className="settings-row-control">
@@ -640,15 +557,10 @@ export function TodoSettingsModal({
                       </div>
                     </div>
                   </div>
-                  )}
                 </div>
               </div>
             </section>
 
-            {/* The Calendar app: which holidays the days show. */}
-            {calendarOnly ? <SettingsHolidays lang={lang} /> : null}
-
-            {calendarOnly ? null : (<>
             <section className="settings-section" data-settings-section="features">
               <h2 className="settings-page-heading">{t("settingsFeatures")}</h2>
               <p className="settings-page-intro">{t("settingsFeaturesIntro")}</p>
@@ -927,7 +839,6 @@ export function TodoSettingsModal({
                 </div>
               </div>
             </section>
-            </>)}
 
             {showUsageSwitch ? (
               <section className="settings-section" data-settings-section="admin">
@@ -950,36 +861,11 @@ export function TodoSettingsModal({
               </section>
             ) : null}
             {/* Narrow: no sidebar, so its foot comes at the end. */}
-            {wide && !drawer ? null : feedback}
+            {page.wide ? null : feedback}
           </div>
           </div>
         </div>
       </div>
     </div>
   );
-  return drawer ? createPortal(sheet, drawer.host) : sheet;
-}
-
-/*
- * In the Calendar app, Settings is a drawer at the right of the calendar,
- * as the Calendars sidebar is at its left (plan.css): it has a few rows,
- * and the calendar stays in view to show what each one changes. It is put
- * in the calendar's own box, which moves over to make room.
- */
-function useCalendarSettingsDrawer(calendarOnly: boolean): { host: HTMLElement; top: number } | null {
-  // Found in the first draw, not after it: a first draw as the full page
-  // put that page on the screen for a moment, and the page flashed.
-  const [drawer] = React.useState<{ host: HTMLElement; top: number } | null>(() => {
-    if (!calendarOnly || typeof document === "undefined") return null;
-    const host = document.getElementById("plan-mode");
-    if (!host) return null;
-    const calendar = host.querySelector<HTMLElement>(".plan-calendar-container");
-    return { host, top: calendar ? calendar.offsetTop : 56 };
-  });
-  React.useLayoutEffect(() => {
-    if (!drawer) return;
-    drawer.host.classList.add("has-settings-drawer");
-    return () => drawer.host.classList.remove("has-settings-drawer");
-  }, [drawer]);
-  return drawer;
 }

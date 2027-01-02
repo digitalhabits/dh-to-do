@@ -45,9 +45,6 @@ const GOOGLE_REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 /// new review by Google before it may be asked for in a store build.
 const GOOGLE_SCOPE: &str =
   "https://www.googleapis.com/auth/tasks openid https://www.googleapis.com/auth/userinfo.email";
-/// Incremental scopes requested when the person connects Google Calendar.
-const GOOGLE_CALENDAR_SCOPES: &str =
-  "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly";
 /// How long the sign-in page may stay open before the listener gives up.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(600);
 /// The entry of the credential store that holds the Google sign-ins.
@@ -196,10 +193,7 @@ pub async fn google_disconnect(app: AppHandle, email: String) -> Result<(), Stri
 /// answer on a loopback port. The result comes to the page as the event
 /// `google-auth-success` (email and scopes) or `google-auth-error`.
 #[command]
-pub async fn start_google_auth(
-  app: AppHandle,
-  include_calendar: Option<bool>,
-) -> Result<(), String> {
+pub async fn start_google_auth(app: AppHandle) -> Result<(), String> {
   if !configured() {
     let message = "Google sign-in is not set up in this build";
     emit_error(&app, message);
@@ -223,23 +217,16 @@ pub async fn start_google_auth(
   // registered in the Cloud Console.
   let redirect_uri = format!("http://127.0.0.1:{port}");
 
-  let requested_scope = if include_calendar.unwrap_or(false) {
-    format!("{GOOGLE_SCOPE} {GOOGLE_CALENDAR_SCOPES}")
-  } else {
-    GOOGLE_SCOPE.to_string()
-  };
-
   // access_type=offline + prompt=consent, so Google always sends a refresh
   // token. Without prompt=consent it sends one on the first consent only.
   // select_account: the person picks the account, so a second one can be
   // added when the browser is signed in to the first.
-  // include_granted_scopes=true keeps existing grants when adding Calendar.
   let auth_url = format!(
-    "{GOOGLE_AUTH_URL}?response_type=code&access_type=offline&include_granted_scopes=true&prompt=consent%20select_account\
+    "{GOOGLE_AUTH_URL}?response_type=code&access_type=offline&prompt=consent%20select_account\
      &code_challenge_method=S256&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}",
     urlencoding::encode(client_id()),
     urlencoding::encode(&redirect_uri),
-    urlencoding::encode(&requested_scope),
+    urlencoding::encode(GOOGLE_SCOPE),
     urlencoding::encode(&state),
     urlencoding::encode(&challenge)
   );

@@ -276,27 +276,15 @@ export function useListDialogLinks({
     setMicrosoftLists,
   ]);
 
-  // The name this dialog put in the name box from a pick. A later pick
-  // replaces it. A name that the person typed stays.
-  const filledName = React.useRef("");
-  React.useEffect(() => {
-    filledName.current = "";
-  }, [listModal]);
-  function fillName(name: string) {
-    if (modalName.trim() && modalName !== filledName.current) return;
-    filledName.current = name;
-    setModalName(name);
-  }
-
   async function selectBcProject(projectId: string) {
     setModalBcProjectId(projectId);
     setModalBcListId("");
     setBcTodolists([]);
     // Group create: prefill empty name from the project (like redd-do).
     if (listModal?.kind === "group" && listModal.mode === "create") {
-      if (projectId) {
+      if (projectId && !modalName.trim()) {
         const project = bcProjects.find((p) => p.id === projectId);
-        if (project) fillName(project.name);
+        if (project) setModalName(project.name);
       }
       return;
     }
@@ -316,28 +304,28 @@ export function useListDialogLinks({
     setModalBcListId(listId);
     // A list syncs with one service. See selectGoogleList.
     if (listId) clearTaskServicePicks();
-    if (!listId) return;
+    if (!listId || modalName.trim()) return;
     const list = bcTodolists.find((l) => l.id === listId);
     if (!list) return;
     const project = bcProjects.find((p) => p.id === modalBcProjectId);
     const prefix = project?.name.trim().split(/\s+/)[0];
-    fillName(prefix ? `${prefix}: ${list.name}` : list.name);
+    setModalName(prefix ? `${prefix}: ${list.name}` : list.name);
   }
 
   function selectRemindersList(listId: string) {
     setModalRemindersListId(listId);
     if (listId) clearTaskServicePicks();
-    if (!listId) return;
+    if (!listId || modalName.trim()) return;
     const list = remindersLists.find((l) => l.id === listId);
-    if (list) fillName(list.name);
+    if (list) setModalName(list.name);
   }
 
   function selectGithubRepo(repo: string) {
     setModalGithubRepo(repo);
     if (repo) clearTaskServicePicks();
-    if (!repo) return;
+    if (!repo || modalName.trim()) return;
     // "owner/repo" gives the name "repo".
-    fillName(repo.split("/").pop() ?? repo);
+    setModalName(repo.split("/").pop() ?? repo);
   }
 
   function clearTaskServicePicks() {
@@ -363,8 +351,9 @@ export function useListDialogLinks({
     if (!listId) return;
     clearOtherPicks();
     setModalMicrosoftListId("");
+    if (modalName.trim()) return;
     const list = googleLists.find((l) => l.id === listId);
-    if (list) fillName(list.name);
+    if (list) setModalName(list.name);
   }
 
   function selectMicrosoftList(listId: string) {
@@ -372,8 +361,9 @@ export function useListDialogLinks({
     if (!listId) return;
     clearOtherPicks();
     setModalGoogleListId("");
+    if (modalName.trim()) return;
     const list = microsoftLists.find((l) => l.id === listId);
-    if (list) fillName(list.name);
+    if (list) setModalName(list.name);
   }
 
   return {
