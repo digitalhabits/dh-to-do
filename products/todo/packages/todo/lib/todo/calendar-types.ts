@@ -22,11 +22,6 @@ export type CalendarSource = {
    * choice on a calendar). Unset is marked only.
    */
   showAll?: boolean;
-  /**
-   * Picked from an account the host keeps to this device (the Internal
-   * Calendar's own Google sign-in). The host does not share it.
-   */
-  private?: boolean;
 };
 
 /**
@@ -45,34 +40,6 @@ export type CalendarBoardEvent = {
   /** The same. A whole day ends the morning after, as iCalendar has it. */
   end: string;
   isAllDay: boolean;
-  /** People invited to this event, when the provider sent them. */
-  attendees?: {
-    email: string;
-    displayName?: string;
-    responseStatus?: string;
-    organizer?: boolean;
-    self?: boolean;
-  }[];
-  /** Opens the event on the provider's site, when present. */
-  htmlLink?: string;
-  /** Set on one occurrence of a repeating event. */
-  recurringEventId?: string;
-  /** Who owns the event on Google Calendar, when known. */
-  organizer?: {
-    email?: string;
-    displayName?: string;
-    self?: boolean;
-  };
-  /** Whether invited guests may edit the event's details (Google Calendar). */
-  guestsCanModify?: boolean;
-  /** The reader's own private mark puts it in Months view (`dhMonths`). */
-  marked?: boolean;
-  /** The event does not block the time: others see the reader as free. */
-  isFree?: boolean;
-  /** People who only read the calendar see "busy", and not what it is. */
-  isPrivate?: boolean;
-  /** Minutes before the start of each of the reader's own alerts. Left out: not known. */
-  alerts?: number[];
 };
 
 /** What one calendar gave the board, or why it gave nothing. */
@@ -86,12 +53,7 @@ export type CalendarFeed = {
 /** One account, and the calendars the picker may offer from it. */
 export type PickableAccount = {
   email: string;
-  /** `color`: the calendar's colour at its provider, as "#rrggbb". */
-  calendars: { id: string; name: string; primary: boolean; writable?: boolean; color?: string }[];
+  calendars: { id: string; name: string; primary: boolean }[];
   /** Set when the account cannot be read yet; `calendars` is then empty. */
   error: string | null;
-  /** The account's name in the picker, when not its address. */
-  label?: string;
-  /** Its calendars are kept on this device only (see CalendarSource). */
-  private?: boolean;
 };

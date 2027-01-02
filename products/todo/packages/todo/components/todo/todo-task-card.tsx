@@ -41,7 +41,6 @@ import { renderNotesEditor } from "@/components/todo/todo-task-overlay";
 import { TaskGithubItem, TaskGithubLink } from "@/components/todo/task-github-item";
 import { isCardClickSkip, isInteractiveDragTarget, lastTaskDragEnd } from "@/components/todo/use-pointer-drag";
 import { TaskInfoMenuItem } from "@/components/todo/task-details-info";
-import { MakeEventMenuItem } from "@/components/todo/calendar-make-event-item";
 import { MakeSubtaskItem, ParentPickerItems } from "@/components/todo/task-menu-parent";
 import { ColumnPickerItems } from "@/components/todo/task-menu-columns";
 import type { TodoPageModel } from "@/components/todo/use-todo-page";
@@ -49,8 +48,6 @@ import { DoneStamp } from "@/components/todo/DoneStamp";
 import { formatDurationShort } from "@/lib/todo/duration";
 import { walkArrowStops, walkTabStops } from "@/lib/todo/focus-walk";
 import { ListIcon, resolveListIconId } from "@/lib/todo/list-icons";
-import { withDueTime } from "@/lib/todo/due-time";
-import { dueHere } from "@/lib/todo/due-zone";
 import { shortPersonName } from "@/lib/todo/people";
 import {
   daysUntilDue,
@@ -59,7 +56,7 @@ import {
 } from "@/lib/todo/task-draft";
 import {
   animTargetKey,
-  columnEnd, dueDatePatch, dueTimeProps,
+  columnEnd, dueDatePatch,
   isUnlistedTask,
   timeSpentLabel,
 } from "@/lib/todo/task-helpers";
@@ -171,7 +168,6 @@ function cardDueChip(
     t,
     navigateToList,
     mutateTask,
-    mutateTaskUndoable,
   } = m;
   /*
     The due date, the duration and the note as chips of the meta row —
@@ -179,8 +175,7 @@ function cardDueChip(
     a ghost that arrives with the pointer, in the same place, so a card
     and the add row read as one vocabulary.
   */
-  const here = dueHere(task);
-  const dueDays = here.dueOn ? daysUntilDue(here.dueOn) : null;
+  const dueDays = task.dueOn ? daysUntilDue(task.dueOn) : null;
   const closeDuePopover = () => {
     // The caret goes back to the chip, so Tab carries on along the row.
     duePopoverAnchor?.focus();
@@ -202,8 +197,8 @@ function cardDueChip(
               : ""
         }${duePopoverOpen ? " is-on" : ""}`}
         title={
-          here.dueOn
-            ? `${t("fieldDue")}: ${withDueTime(formatDueOn(here.dueOn, lang, t), here.dueTime)}`
+          task.dueOn
+            ? `${t("fieldDue")}: ${formatDueOn(task.dueOn, lang, t)}`
             : t("composerDue")
         }
         aria-haspopup="dialog"
@@ -226,9 +221,9 @@ function cardDueChip(
         }}
       >
         <Calendar size={13} strokeWidth={2} aria-hidden />
-        {here.dueOn ? (
+        {task.dueOn ? (
           <span className="task-chip-label">
-            {withDueTime(formatDueOnShort(here.dueOn, lang, t), here.dueTime)}
+            {formatDueOnShort(task.dueOn, lang, t)}
           </span>
         ) : null}
       </button>
@@ -242,17 +237,12 @@ function cardDueChip(
           // Only a dated task can be on the Calendar: a day taken away
           // takes the task off it, and a first day puts it on when the
           // box was ticked before the day was picked.
-          void mutateTaskUndoable(task.id, {
+          void mutateTask(task.id, {
             ...dueDatePatch(dueOn, task, columnEnd(m.boardColumns.week)),
             showOnCalendar: dueOn ? dueCalendarWanted : false,
           });
         }}
         onClose={closeDuePopover}
-        time={dueTimeProps(
-          task,
-          (patch) => void mutateTaskUndoable(task.id, patch),
-          columnEnd(m.boardColumns.week)
-        )}
         calendar={
           planEnabled
             ? {
@@ -386,7 +376,6 @@ function cardOriginPicker(
     listOfTask,
     moveTargets,
     mutateTask,
-    t,
   } = m;
   const taskList = listOfTask(task);
   const listOriginIconId = resolveListIconId(taskList?.emoji);
@@ -403,17 +392,17 @@ function cardOriginPicker(
         }${unlisted ? " is-unassigned" : ""}${!listOriginIconId && !unlisted ? " has-name" : ""}`}
         title={
           unlisted
-            ? t("assignToList")
+            ? "Assign to a list"
             : taskList
-              ? t("listChangeTitle").replace("{name}", taskList.name)
-              : t("assignToList")
+              ? `List: ${taskList.name}. Change list`
+              : "Assign to a list"
         }
         aria-label={
           unlisted
-            ? t("assignToList")
+            ? "Assign to a list"
             : taskList
-              ? t("changeListFrom").replace("{name}", taskList.name)
-              : t("assignToList")
+              ? `Change list from ${taskList.name}`
+              : "Assign to a list"
         }
         aria-haspopup="menu"
         aria-expanded={listPickerOpen}
@@ -776,7 +765,6 @@ function cardMenu(
                   mutateTask={mutateTask}
                   closeMenu={() => setOpenMenuTaskId(null)}
                 />
-                <MakeEventMenuItem m={m} task={task} closeMenu={() => setOpenMenuTaskId(null)} />
                 {inDetails ? <TaskInfoMenuItem t={t} closeMenu={() => setOpenMenuTaskId(null)} /> : null}
                 <button
                   role="menuitem"
@@ -879,7 +867,7 @@ function cardFocusButton(
         className={`focus-btn${row ? " task-row-focus" : ""} ${isFocused ? "active-focus" : "is-ghost"}`}
         aria-pressed={isFocused}
         aria-label={m.t(isFocused ? "taskStopFocus" : "taskFocus")}
-        title={m.t(isFocused ? "exitFocusMode" : "focusOnTask")}
+        title={isFocused ? "Exit focus mode" : "Focus on this task"}
         onClick={(e) => {
           e.stopPropagation();
           toggleTaskFocusPopout(task);
@@ -916,7 +904,7 @@ function chromeDue(m: TodoPageModel, task: TodoTask, duePopoverOpen: boolean) {
     return (
       <span className="task-summary-value">
         <Calendar size={13} strokeWidth={2} aria-hidden />
-        {formatDueOnShort(dueHere(task).dueOn as string, m.lang, m.t)}
+        {formatDueOnShort(task.dueOn, m.lang, m.t)}
       </span>
     );
   }
@@ -942,10 +930,10 @@ export function taskCardChrome(m: TodoPageModel, task: TodoTask, where: "board" 
     setOpenAssignTaskId,
     activeFocusTaskIds,
     t,
+    isAllListsView,
     navigateToList,
     peopleById,
   } = m;
-  const isAllListsView = showsEveryList(m);
   /*
     While the Today session is open, a task in it is drawn twice: on the
     board behind and in the session. Its menus open in the session only.
@@ -1034,14 +1022,12 @@ export function taskCardChrome(m: TodoPageModel, task: TodoTask, where: "board" 
               type="button"
               className="task-summary-value task-summary-notes"
               title={t("fieldNotes")}
-              aria-label={t("fieldNotes")}
               onClick={(e) => {
                 e.stopPropagation();
                 m.openTaskOverlay(task, { scrollTo: "notes" });
               }}
             >
-              {/* The icon alone on a card; the add-task box names it. */}
-              <NotesIcon />
+              <NotesIcon />{t("fieldNotes")}
             </button>
           ) : null}
           {subtaskCount ? cardSubtaskChip(m, task) : null}
@@ -1105,19 +1091,15 @@ export function stepParentLine(m: TodoPageModel, step: TodoTask) {
   );
 }
 
-/** The All tab, and the Calendar: tasks of every list, so a card shows its list's icon. */
-const showsEveryList = (m: TodoPageModel) => m.isAllListsView || m.view === "plan";
-
 /** One card, drawn. Called only from TaskCard below, which decides when. */
 function renderTaskBody(m: TodoPageModel, task: TodoTask, asBoard = false) {
   /** Drawn as the Done pile's row: done, and not asked for as a card. */
   const doneRow = task.completed && !asBoard;
   const {
     justAddedTaskId, animHiddenTargets, draggingTaskId, setDraggingTaskId,
-    taskDropListId, taskDragRef, lang, isSearching,
+    taskDropListId, taskDragRef, lang, isAllListsView, isSearching,
     showBoard, toggleTaskCompleted,
   } = m;
-  const isAllListsView = showsEveryList(m);
   const showListOrigin = isAllListsView;
   const listPickerOpen = m.openListPickerTaskId === task.id;
   const menuOpen = m.openMenuTaskId === task.id;
@@ -1145,13 +1127,6 @@ function renderTaskBody(m: TodoPageModel, task: TodoTask, asBoard = false) {
             emoji: randomSubtaskPartyEmoji(),
           });
           m.toggleSubtaskDone(task);
-          return;
-        }
-        // A day's list in the Calendar: the task stays in it (no flight to
-        // the Lists view's Done pile, which also closed the list).
-        if (asBoard) {
-          if (!task.completed) spawnCompletionParty(e.currentTarget.closest<HTMLElement>(".task-item") ?? e.currentTarget);
-          m.completeTaskWithFlight(task, !task.completed, e.currentTarget, null);
           return;
         }
         toggleTaskCompleted(task, e);

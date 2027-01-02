@@ -7,9 +7,6 @@
  */
 
 import { formatSpentTime } from "./duration";
-import { calendarTimePatch, dueTimeToMinutes, type CalendarTimeChange } from "./due-time";
-import { dueAt, dueOnCalendar, hasDueZone } from "./due-zone";
-import { calendarViewZone } from "./calendar-events";
 import { todayDueOn } from "./task-draft";
 import { boardColumnPatch, type TodoList, type TodoTask, type TodoTaskPatch } from "./types";
 
@@ -40,74 +37,6 @@ export function dueDatePatch(
     return { dueOn, ...boardColumnPatch("week"), ...(soonEnd != null ? { position: soonEnd } : null) };
   }
   return { dueOn };
-}
-
-/**
- * The patch for a time picked in the due-day picker. A time is of a day:
- * picked for a task with no day, the task is due today. Null takes the
- * time away and leaves the day.
- */
-export function dueTimePatch(
-  time: string | null,
-  current: Pick<TodoTask, "dueOn" | "isToday"> & { parentTaskId?: string | null },
-  soonEnd?: number
-): TodoTaskPatch {
-  if (time && !current.dueOn) {
-    // A step has no column of its own to go to.
-    if (current.parentTaskId) return { dueOn: todayDueOn(), dueTime: time };
-    return { ...dueDatePatch(todayDueOn(), current, soonEnd), dueTime: time };
-  }
-  return { dueTime: time };
-}
-
-/** The `time` of the due-day picker (DuePopover) for a task: what it has, and the writes. */
-export function dueTimeProps(
-  task: TodoTask,
-  write: (patch: TodoTaskPatch) => void,
-  soonEnd?: number
-) {
-  return {
-    value: task.dueTime ?? null,
-    zone: task.dueZone ?? null,
-    onChange: (time: string | null) => write(dueTimePatch(time, task, soonEnd)),
-    onZoneChange: (dueZone: string) => write({ dueZone }),
-  };
-}
-
-/**
- * The patch for a task moved or sized on the Calendar. The Calendar speaks
- * in the zone it is read in; a task with a zone of its own keeps it, so the
- * day and the time are turned back into that zone.
- */
-export function calendarDuePatch(
-  change: CalendarTimeChange,
-  task: TodoTask | undefined,
-  soonEnd?: number
-): TodoTaskPatch {
-  const day = change.dateKey ? dueDatePatch(change.dateKey, task, soonEnd) : null;
-  const time = calendarTimePatch(change);
-  if (!task || !hasDueZone(task)) return { ...day, ...time };
-  const dueOn = change.dateKey ?? (dueOnCalendar(task).dueOn as string);
-  const there = time.dueTime
-    ? dueAt({ dueOn, dueTime: time.dueTime, dueZone: calendarViewZone() }, task.dueZone)
-    : { dueOn, dueTime: null };
-  return {
-    ...day,
-    ...time,
-    dueTime: there.dueTime,
-    ...(day || there.dueOn !== task.dueOn ? { dueOn: there.dueOn } : null),
-  };
-}
-
-/** The patch for a task put on another day of the Calendar: its time stays as it reads there. */
-export function calendarDayPatch(
-  dueOn: string,
-  task: TodoTask | undefined,
-  soonEnd?: number
-): TodoTaskPatch {
-  if (!task || !hasDueZone(task)) return dueDatePatch(dueOn, task, soonEnd);
-  const startMinutes = dueTimeToMinutes(dueOnCalendar(task).dueTime);
-  return calendarDuePatch({ dateKey: dueOn, startMinutes }, task, soonEnd);
 }
 
 /** Normalize task flags from API / older page-cache snapshots. */

@@ -101,37 +101,6 @@
         });
     }
 
-    /*
-     * The target for moving a single-day calendar event to another day in the
-     * Months view. A calendar event's date lives on its calendar, not in local
-     * board state: an all-day event stays all-day on the new date, and a timed
-     * event keeps its time of day. A multi-day timed event is not moved by a
-     * month-row drag.
-     */
-    function monthCalendarMoveTarget(note, targetDateKey) {
-        if (!note || !targetDateKey || targetDateKey === note.dateKey) return null;
-        const isAllDay = Boolean(note.isAllDay || typeof note.startMinutes !== 'number');
-        if (isAllDay) {
-            return {
-                dateKey: targetDateKey,
-                startMinutes: 0,
-                endMinutes: 0,
-                isAllDay: true,
-            };
-        }
-        if (note.endDateKey && note.endDateKey !== note.dateKey) return null;
-        const startMinutes = note.startMinutes;
-        const endMinutes = typeof note.endMinutes === 'number' && note.endMinutes >= startMinutes
-            ? note.endMinutes
-            : startMinutes + 60;
-        return {
-            dateKey: targetDateKey,
-            startMinutes,
-            endMinutes,
-            isAllDay: false,
-        };
-    }
-
     const api = {
         isCalendarItem,
         splitCalendarItems,
@@ -140,7 +109,6 @@
         applyCustomisations,
         legacyCustomisations,
         legacyAsFetched,
-        monthCalendarMoveTarget,
     };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.PlanCalendarEvents = api;

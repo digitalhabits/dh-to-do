@@ -699,16 +699,11 @@ pub fn exit_fullscreen_focus_to_home(
 /// Hide the focus panel from inside it. NSPanels are hidden rather than
 /// closed (tauri-nspanel windows don't survive close cleanly); reopening
 /// navigates the hidden window fresh.
-///
-/// `quiet`: the task was ticked in another app that shows the same board, so
-/// the reader is there, and this app's main window does not come up.
 #[tauri::command]
 pub fn close_focus_popout(
   app: tauri::AppHandle,
   window: tauri::WebviewWindow,
-  quiet: Option<bool>,
 ) -> Result<(), String> {
-  let quiet = quiet.unwrap_or(false);
   if !window.label().starts_with("focus-") {
     return Err("Not a focus popout window".into());
   }
@@ -718,17 +713,13 @@ pub fn close_focus_popout(
     let hidden = window.hide().map_err(|e| e.to_string());
     // The tick and the home button come through here: the focus is over,
     // and the main window comes to the front (shown again if it was closed).
-    if !quiet {
-      show_main_window(&app);
-    }
+    show_main_window(&app);
     hidden
   }
   #[cfg(not(target_os = "macos"))]
   {
     let closed = window.close().map_err(|e| e.to_string());
-    if !quiet {
-      show_main_window(&app);
-    }
+    show_main_window(&app);
     closed
   }
 }

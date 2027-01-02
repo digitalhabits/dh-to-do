@@ -137,31 +137,4 @@ export async function walkFocus() {
   board.close();
 
   view.unmount();
-
-  // Ticked in another app that shows the same board: no message comes, only
-  // the answer to the next save. The save's 30 seconds are cut short here.
-  const realInterval = window.setInterval;
-  window.setInterval = (fn, ms, ...rest) => realInterval(fn, ms === 30000 ? 60 : ms, ...rest);
-  const doneApi = async (path, method, body) => {
-    calls.push({ path, method, body });
-    if (path === "/api/todo/state") return { state: { lists, groups: [], people: [], tasks } };
-    return { task: { ...tasks.find((t) => t.id === body.id), completed: true } };
-  };
-  const endedPosts = (id) => channels.posts.filter((p) => p.data.type === "focus-ended" && p.data.taskId === id).length;
-  const savesOf = (id) => calls.filter((c) => c.method === "PATCH" && c.body.id === id).length;
-  try {
-    const elsewhere = mountPage(TodoFocusPanel, { initialTaskId: "t-dust", initialTitle: "Dust the shelves", api: doneApi });
-    check("a tick in another app closes the window at the next save", await until(() => endedPosts("t-dust") > 0));
-    const savesAtClose = savesOf("t-dust");
-    await settle(250);
-    check("and no more time is saved", savesOf("t-dust") === savesAtClose, savesOf("t-dust"));
-    elsewhere.unmount();
-
-    const doneBefore = mountPage(TodoFocusPanel, { initialTaskId: "t-done", initialTitle: "Water the cactus", api: doneApi });
-    await until(() => savesOf("t-done") >= 2);
-    check("a task that was done from the start keeps its window", endedPosts("t-done") === 0);
-    doneBefore.unmount();
-  } finally {
-    window.setInterval = realInterval;
-  }
 }

@@ -2518,6 +2518,7 @@ async function calendarCard() {
     const out = useCalendarCard({
       calendarCardState,
       state,
+      zoom: args.zoom,
       duePopoverTaskId: null,
       openMenuTaskId: null,
       openListPickerTaskId: null,
@@ -2526,7 +2527,7 @@ async function calendarCard() {
       openNotesTaskId: null,
     });
     return { ...out, ...calendarCardState, setState };
-  }, { view: "plan" });
+  }, { view: "plan", zoom: 100 });
   const r = () => hook.result();
   const anchor = { left: 100, top: 200, bottom: 220 };
   flushed(() => r().openCalendarNewTask({ date: "2026-10-01" }));
@@ -2562,10 +2563,10 @@ async function calendarCard() {
   flushed(() => r().openCalendarTask("b", anchor));
 
   // Escape: not while the card is busy, nor while one of its menus is up.
-  hook.rerender({ view: "plan", editingTaskId: "b" });
+  hook.rerender({ view: "plan", zoom: 100, editingTaskId: "b" });
   flushed(() => window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })));
   check("Escape leaves a card whose words are being written", r().calendarCard?.taskId === "b");
-  hook.rerender({ view: "plan" });
+  hook.rerender({ view: "plan", zoom: 100 });
   const menu = document.createElement("div");
   menu.className = "todo-menu-portal-root";
   document.body.appendChild(menu);
@@ -2584,11 +2585,11 @@ async function calendarCard() {
 
   // Leaving the Calendar puts both away.
   flushed(() => r().openCalendarTask("b", anchor));
-  hook.rerender({ view: "lists" });
+  hook.rerender({ view: "lists", zoom: 100 });
   check("leaving the Calendar puts the card away", await until(() => r().calendarCard === null));
   flushed(() => r().openCalendarNewTask({ date: "2026-10-03" }));
-  hook.rerender({ view: "plan" });
-  hook.rerender({ view: "lists" });
+  hook.rerender({ view: "plan", zoom: 100 });
+  hook.rerender({ view: "lists", zoom: 100 });
   check("and the box", await until(() => r().calendarNew === null));
 
   // Where the card stands: under the task, or over it low in the window,
@@ -2601,41 +2602,15 @@ async function calendarCard() {
   check("under the task, 420 wide", under.top === 230 && under.left === 100 && under.width === 420, JSON.stringify(under));
   const over = r().calendarPopoverPlace({ left: 900, top: 700, bottom: 720 });
   check("over it when it is low, and inside the window", over.bottom === 110 && over.left === 1000 - 420 - 12, JSON.stringify(over));
-  // The zoom comes from the Calendar's box, and web views measure a zoomed
-  // box in one of two ways. The box here is 500 wide by its style, at 200%.
-  const boxOf = (styled, rect) => {
-    Object.defineProperty(plan, "offsetWidth", { configurable: true, value: styled });
-    plan.getBoundingClientRect = () => ({ ...rect, width: rect.right - rect.left });
-  };
-  const shell = document.createElement("div");
-  shell.className = "todo-shell";
-  document.body.appendChild(shell);
-  shell.appendChild(plan);
-  const at = { left: 100, top: 200, bottom: 220 };
-  const atRight = { left: 900, top: 200, bottom: 220 };
-  // The planner's zoom, which no variable says.
-  boxOf(500, { left: 0, right: 1000 });
-  const zoomed = r().calendarPopoverPlace(at);
+  hook.rerender({ view: "lists", zoom: 200 });
+  const zoomed = r().calendarPopoverPlace({ left: 100, top: 200, bottom: 220 });
   check("in the zoomed shell's pixels", zoomed.left === 50 && zoomed.top === 120, JSON.stringify(zoomed));
-  // The To-Do app's zoom, in a web view that measures in the window's pixels.
-  shell.style.setProperty("--todo-zoom", "2");
-  const both = r().calendarPopoverPlace(at);
-  check("the zoom is not counted twice when the shell says it too", both.left === 50 && both.top === 120, JSON.stringify(both));
-  const right = r().calendarPopoverPlace(atRight);
-  check("and the card stays in the box", right.left === 500 - 420 - 12, JSON.stringify(right));
-  // The same, in a web view that measures in unzoomed pixels.
-  boxOf(500, { left: 0, right: 500 });
-  const unzoomed = r().calendarPopoverPlace(at);
-  check("nor lost when the web view measures without it", unzoomed.left === 50 && unzoomed.top === 120, JSON.stringify(unzoomed));
-  const unzoomedRight = r().calendarPopoverPlace(atRight);
-  check("and the card stays in the box there too", unzoomedRight.left === 500 - 420 - 12 && unzoomedRight.width === 420, JSON.stringify(unzoomedRight));
-  shell.style.removeProperty("--todo-zoom");
-  boxOf(0, { left: 0, right: 0 });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 300 });
+  hook.rerender({ view: "lists", zoom: 100 });
   check("a narrow window: the card is its width less a margin", r().calendarPopoverPlace({ left: 0, top: 0, bottom: 10 }).width === 276);
   Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: h });
-  shell.remove();
+  plan.remove();
   hook.unmount();
 }
 

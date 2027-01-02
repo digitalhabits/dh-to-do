@@ -12,11 +12,8 @@
 
 import { PlanError } from "@/lib/todo/plan-error";
 
-/** The one permission Tasks sync needs. Calendar reading and writing add the next two. */
+/** The one permission Tasks sync needs. Calendar reading will be a second. */
 export const GOOGLE_TASKS_SCOPE = "https://www.googleapis.com/auth/tasks";
-export const GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
-export const GOOGLE_CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events";
-export const GOOGLE_CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
 
 /** One signed-in Google account, and what the person allowed it to do. */
 export type GoogleAccount = {
@@ -27,21 +24,6 @@ export type GoogleAccount = {
 
 export function accountCanSyncTasks(account: GoogleAccount): boolean {
   return account.scopes.includes(GOOGLE_TASKS_SCOPE);
-}
-
-export function accountCanReadCalendar(account: GoogleAccount): boolean {
-  return (
-    account.scopes.includes(GOOGLE_CALENDAR_SCOPE) ||
-    account.scopes.includes(GOOGLE_CALENDAR_READONLY_SCOPE) ||
-    account.scopes.includes(GOOGLE_CALENDAR_EVENTS_SCOPE)
-  );
-}
-
-export function accountCanWriteCalendar(account: GoogleAccount): boolean {
-  return (
-    account.scopes.includes(GOOGLE_CALENDAR_SCOPE) ||
-    account.scopes.includes(GOOGLE_CALENDAR_EVENTS_SCOPE)
-  );
 }
 
 export type GoogleTransport = {

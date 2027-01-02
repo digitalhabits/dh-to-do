@@ -1,6 +1,6 @@
 /**
  * A subtask's ⋮ menu in task details: Move to top and Move to bottom where
- * they apply, Convert to task, and Delete. And the buttons beside it.
+ * they apply, Convert to task, and Delete.
  */
 import { installDom } from './mounted-dom.mjs';
 import { check, suite } from './harness.mjs';
@@ -30,28 +30,8 @@ suite(async () => {
   const choose = (label) => click($$('.task-menu .task-menu-item').find((b) => b.textContent.trim() === label));
 
   check('a subtask has no × of its own', !$('.task-subtask-row[data-subtask-id] .task-subtask-delete'));
-  // Focus is first where the app has it, then ⋮, then what a step can be given.
-  const buttons = () => [...rowOf('Buy hinges').querySelectorAll('.task-subtask-float button')].map((b) => b.title);
-  check('the row has ⋮, due, time and notes, in that order', buttons().filter((b) => !/focus/i.test(b)).join() === 'Subtask options,Due,Estimated time in minutes...,Notes', buttons().join());
-  check('with Focus before them', !/focus/i.test(buttons().slice(1).join()), buttons().join());
-  const quick = (n) => rowOf('Buy hinges').querySelectorAll('.task-subtask-quick button')[n];
-  click(quick(0));
-  check('due opens the dates', await until(() => Boolean($('.due-popover-preset'))));
-  click($('.due-popover-preset'));
-  const stored = () => page.board.query('SELECT due_on FROM todo_tasks WHERE text = ?', ['Buy hinges'])[0];
-  check('and the date picked is kept', await until(() => Boolean(stored()?.due_on)), JSON.stringify(stored()));
-  click(quick(1));
-  check('time opens its picker', await until(() => quick(1).getAttribute('aria-expanded') === 'true'));
-  click(quick(1));
-  check('and puts it away', await until(() => quick(1).getAttribute('aria-expanded') === 'false'));
-  click(quick(2));
-  check('notes opens the note', await until(() => Boolean($('.task-subtask-notes'))));
-  click(quick(2));
-  check('and puts it away', await until(() => !$('.task-subtask-notes')));
-
   check('the ⋮ opens its menu', await openMenu('Buy hinges'));
   check('the first offers Move to bottom, not to top', items().includes('Move to bottom') && !items().includes('Move to top'), items().join(', '));
-  check('and does not list due, time and notes again', items().length === 3, items().join(', '));
   check('and Convert to task and Delete', items().includes('Convert to task') && items().includes('Delete'), items().join(', '));
   choose('Move to bottom');
   check('Move to bottom puts it last', await until(() => shown().join() === 'Oil the latch,Paint the posts,Buy hinges'), shown().join());

@@ -85,13 +85,6 @@ const CalendarSync = (function () {
     // "REDD-DO" or "DH-TO-DO", in any case.
     const PLAN_MARKER = /^(redd-do|dh-to-do)/i;
 
-    // Whether an event is marked for Months: by the reader's own private mark
-    // (Google keeps it on their copy only; `marked` from the host), or by the
-    // older marker at the start of the description, which every guest sees.
-    function isMarked(event) {
-        return event.marked === true || PLAN_MARKER.test((event.description || '').trim());
-    }
-
     /*
      * The events that belong on the board.
      *
@@ -106,15 +99,14 @@ const CalendarSync = (function () {
         const oneYearAhead = new Date(now.getFullYear() + 1, now.getMonth(), now.getDate());
 
         return events.filter(event => {
-            // Either mark, unless the calendar shows every event.
-            if (markedOnly && !isMarked(event)) return false;
+            // Check description prefix
+            const desc = (event.description || '').trim();
+            if (markedOnly && !PLAN_MARKER.test(desc)) return false;
 
             // Check date range
             const eventStart = event.startDate;
             const eventEnd = event.endDate || event.startDate;
             if (!eventStart) return false;
-            // One that the search found can be from any year.
-            if (options && options.anyDate) return true;
 
             // Event must overlap with our date range
             return eventEnd >= twoMonthsAgo && eventStart <= oneYearAhead;
@@ -147,51 +139,23 @@ const CalendarSync = (function () {
         const startDate = event.startDate;
         if (!startDate) return null;
 
-        // Use UTC for all-day events to avoid timezone issues.
-        // All-day end dates in iCalendar and Google are exclusive (the morning after),
-        // so subtract one day for both single-day and multi-day all-day events to get
-        // the inclusive endDateKey expected by the board and event editor.
+        // Use UTC for all-day events to avoid timezone issues
         const dateKey = formatDateKey(startDate, event.isAllDay);
-        const endDateKey = event.endDate
-            ? formatDateKey(
-                event.isAllDay && event.endDate > startDate
-                    ? new Date(Date.UTC(
-                        event.endDate.getUTCFullYear(),
-                        event.endDate.getUTCMonth(),
-                        event.endDate.getUTCDate() - 1
-                    ))
-                    : event.endDate,
-                event.isAllDay
-            )
-            : dateKey;
 
         return {
             id: 'cal-' + event.uid,
             text: getDisplayText(event),
             dateKey: dateKey,
-            endDateKey: endDateKey,
             offsetX: 0,
             isCalendarEvent: true,
             calendarEventUid: event.uid,
             isAllDay: event.isAllDay,
             startMinutes: event.isAllDay
                 ? null
-                : zonedMinutes(startDate),
+                : startDate.getHours() * 60 + startDate.getMinutes(),
             endMinutes: event.isAllDay || !event.endDate
                 ? null
-                : zonedMinutes(event.endDate),
-            rawStart: event.rawStart || null,
-            rawEnd: event.rawEnd || null,
-            rawDescription: event.description || '',
-            attendees: Array.isArray(event.attendees) ? event.attendees : [],
-            htmlLink: event.htmlLink || null,
-            recurringEventId: event.recurringEventId || null,
-            organizer: event.organizer || null,
-            guestsCanModify: Boolean(event.guestsCanModify),
-            monthsMark: event.marked === true,
-            isFree: event.isFree === true,
-            isPrivate: event.isPrivate === true,
-            alerts: Array.isArray(event.alerts) ? event.alerts : undefined,
+                : event.endDate.getHours() * 60 + event.endDate.getMinutes(),
             ...eventDetails(event),
         };
     }
@@ -235,90 +199,13 @@ const CalendarSync = (function () {
             color: '#4a90e2',  // ReDD brand blue for calendar events
             width: 8,
             isCalendarEvent: true,
-            isAllDay: true,
             calendarEventUid: event.uid,
-            rawStart: event.rawStart || null,
-            rawEnd: event.rawEnd || null,
-            rawDescription: event.description || '',
-            attendees: Array.isArray(event.attendees) ? event.attendees : [],
-            htmlLink: event.htmlLink || null,
-            recurringEventId: event.recurringEventId || null,
-            organizer: event.organizer || null,
-            guestsCanModify: Boolean(event.guestsCanModify),
-            monthsMark: event.marked === true,
-            isFree: event.isFree === true,
-            isPrivate: event.isPrivate === true,
-            alerts: Array.isArray(event.alerts) ? event.alerts : undefined,
             ...eventDetails(event),
         };
     }
 
     // Format date as YYYY-MM-DD key
     // Use UTC for all-day events to avoid timezone conversion issues
-    /*
-      The time zone the calendar is read in (the "view zone"), as Apple
-      Calendar has it: picked at the top left of the week, kept on this
-      device. None picked: the device's own zone. An event with a time is
-      put on the day and at the hour it has in the view zone; a whole day
-      stays the day it is everywhere.
-    */
-    const VIEW_ZONE_KEY = 'redd-plan-view-zone';
-
-    function isTimeZone(zone) {
-        try {
-            new Intl.DateTimeFormat('en-US', { timeZone: zone });
-            return true;
-        } catch {
-            return false;
-        }
-    }
-
-    function deviceZone() {
-        try {
-            return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-        } catch {
-            return 'UTC';
-        }
-    }
-
-    /** The picked zone, or null when the device's own zone is used. */
-    function pickedViewZone() {
-        try {
-            const zone = localStorage.getItem(VIEW_ZONE_KEY);
-            return zone && zone !== deviceZone() && isTimeZone(zone) ? zone : null;
-        } catch {
-            return null;
-        }
-    }
-
-    function viewZone() {
-        return pickedViewZone() || deviceZone();
-    }
-
-    const zoneFormats = new Map();
-
-    /** A moment's date and time of day in the view zone. */
-    function zonedParts(date) {
-        const zone = pickedViewZone();
-        if (!zone) {
-            return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate(),
-                minutes: date.getHours() * 60 + date.getMinutes() };
-        }
-        let format = zoneFormats.get(zone);
-        if (!format) {
-            format = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23',
-                year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
-            zoneFormats.set(zone, format);
-        }
-        const part = {};
-        format.formatToParts(date).forEach(p => { part[p.type] = Number(p.value); });
-        return { year: part.year, month: part.month, day: part.day, minutes: (part.hour % 24) * 60 + part.minute };
-    }
-
-    function zonedMinutes(date) {
-        return zonedParts(date).minutes;
-    }
-
     function formatDateKey(date, useUTC = false) {
         if (useUTC) {
             const year = date.getUTCFullYear();
@@ -328,8 +215,10 @@ const CalendarSync = (function () {
             // console.log(`[CalendarSync] formatDateKey UTC: ${date.toISOString()} -> ${key}`);
             return key;
         }
-        const zoned = zonedParts(date);
-        return `${zoned.year}-${String(zoned.month).padStart(2, '0')}-${String(zoned.day).padStart(2, '0')}`;
+        const year = date.getFullYear();
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const day = String(date.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
     }
 
     /**
@@ -470,7 +359,7 @@ const CalendarSync = (function () {
             // Whether the event carries the marker. A calendar can show every
             // event in one view and only the marked ones in the other, so the
             // board reads them all and each view looks at this.
-            const marked = isMarked(event);
+            const marked = PLAN_MARKER.test((event.description || '').trim());
             // Multi-day all-day events become lines
             if (event.isAllDay && event.durationDays > 1) {
                 const line = convertToLine(event);
@@ -525,17 +414,6 @@ const CalendarSync = (function () {
                 endDate: end,
                 isAllDay,
                 location: event.location || '',
-                rawStart: event.start || null,
-                rawEnd: event.end || null,
-                attendees: Array.isArray(event.attendees) ? event.attendees : [],
-                htmlLink: event.htmlLink || null,
-                recurringEventId: event.recurringEventId || null,
-                organizer: event.organizer || null,
-                guestsCanModify: Boolean(event.guestsCanModify),
-                marked: event.marked === true,
-                isFree: event.isFree === true,
-                isPrivate: event.isPrivate === true,
-                alerts: event.alerts,
                 // The same count as an ICS feed gives: an end is the morning
                 // after, so a single day comes out as one.
                 durationDays: end ? Math.ceil((end - startDate) / (1000 * 60 * 60 * 24)) : 1
@@ -570,13 +448,7 @@ const CalendarSync = (function () {
         convertToNote,
         convertToLine,
         getDisplayText,
-        formatDateKey,
-        VIEW_ZONE_KEY,
-        isTimeZone,
-        deviceZone,
-        pickedViewZone,
-        viewZone,
-        zonedParts
+        formatDateKey
     };
 })();
 

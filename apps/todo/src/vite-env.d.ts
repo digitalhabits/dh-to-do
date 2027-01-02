@@ -9,6 +9,4 @@ interface ImportMetaEnv {
   readonly VITE_TODO_STORE?: string;
   /** A test build only: "1" shows the review prompt soon after each start. */
   readonly VITE_TODO_PREVIEW_REVIEW?: string;
-  /** A test build only: "1" has the Google calendars (calendar-host.ts). */
-  readonly VITE_TODO_GOOGLE_CALENDARS?: string;
 }

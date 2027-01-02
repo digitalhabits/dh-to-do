@@ -17,7 +17,6 @@ import {
 import { remindersOnTheMove } from "@/lib/todo/reminders-sync";
 import { minutesFromTyped } from "@/lib/todo/duration-input";
 import { planManualOrder } from "@/lib/todo/board-drop";
-import { withDueTimeRule } from "@/lib/todo/due-time";
 import { todayStepWrites } from "@/lib/todo/step-due";
 import { byPosition, type ColumnOrder, type ColumnSort } from "@/lib/todo/column-sort";
 import { describeError } from "@/lib/todo/errors";
@@ -183,31 +182,9 @@ export function useTaskActions({
     }));
   }
 
-  /**
-   * A change Cmd+Z takes back: the fields it changes go back to what they
-   * were before it. For a change made by a pick (a due date, a day on the
-   * Calendar), which has no box of its own to undo in.
-   */
-  function mutateTaskUndoable(id: string, given: TodoTaskPatch) {
-    // With the time's rule on it first, so the undo puts a time back that
-    // went away with its day.
-    const before = tasksRef.current.find((t) => t.id === id);
-    const patch = withDueTimeRule(given, before);
-    if (before) {
-      const restore: Record<string, unknown> = {};
-      for (const key of Object.keys(patch)) {
-        restore[key] = (before as unknown as Record<string, unknown>)[key] ?? null;
-      }
-      registerUndo(() => void mutateTask(id, restore as TodoTaskPatch));
-    }
-    return mutateTask(id, patch);
-  }
-
-  async function mutateTask(id: string, given: TodoTaskPatch) {
+  async function mutateTask(id: string, patch: TodoTaskPatch) {
     const existing = tasksRef.current.find((t) => t.id === id);
     if (!existing) return;
-    // A task with no due day has no time: see due-time.ts.
-    const patch = withDueTimeRule(given, existing);
 
     patchTaskLocal(id, patch as Partial<TodoTask>);
     try {
@@ -753,9 +730,7 @@ export function useTaskActions({
    */
   async function addTask(
     column: TodoBoardColumn = "week",
-    draft: TaskDraft,
-    /** Where the task is drawn until the server answers, if not last. */
-    firstPosition?: number
+    draft: TaskDraft
   ): Promise<string | null> {
     const text = draft.text.trim();
     if (!text) return null;
@@ -795,7 +770,7 @@ export function useTaskActions({
       isSomeday,
       assigneeIds: seedAssignees,
       expectedDurationMinutes: expected,
-      position: firstPosition ?? newTaskPosition(openTasks, state.tasks, listId, landing, somedayEnabled),
+      position: newTaskPosition(openTasks, state.tasks, listId, landing, somedayEnabled),
       createdAt: new Date().toISOString(),
     });
     // The steps go in with the parent, so the card shows them at once.
@@ -831,14 +806,9 @@ export function useTaskActions({
       // Ticked in the add row's day picker. A second write, as the Calendar's
       // own add does: the create does not take the flag. Only a dated task
       // can be on the Calendar.
-      // The time picked there goes the same way, in the same write.
-      const dated: TodoTaskPatch = {};
-      if (draft.showOnCalendar && dueOn) dated.showOnCalendar = true;
-      if (draft.dueTime && dueOn) {
-        dated.dueTime = draft.dueTime;
-        if (draft.dueZone) dated.dueZone = draft.dueZone;
+      if (draft.showOnCalendar && dueOn) {
+        await mutateTask(tempId, { showOnCalendar: true });
       }
-      if (Object.keys(dated).length) await mutateTask(tempId, dated);
       // One at a time, in order: the server numbers each step after the
       // last, so a parallel send could land them shuffled.
       for (const subtask of optimisticSubtasks) {
@@ -897,11 +867,6 @@ export function useTaskActions({
   }
 
   async function recreateTask(task: TodoTask): Promise<void> {
-    await remakeTask(task);
-  }
-
-  /** Make a deleted task again, as it was. Gives the id it has now. */
-  async function remakeTask(task: TodoTask): Promise<string> {
     const json = await api("/api/todo/tasks", "POST", {
       id: task.id.match(
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -916,22 +881,11 @@ export function useTaskActions({
       isToday: task.isToday,
       isSomeday: task.isSomeday,
       assigneeIds: task.assigneeIds,
-      dueOn: task.dueOn,
       ...(task.parentTaskId ? { parentTaskId: task.parentTaskId } : {}),
     });
     const created = json.task as TodoTask;
     const patch: TodoTaskPatch = {};
     if (task.completed) patch.completed = true;
-    if (task.showOnCalendar) patch.showOnCalendar = true;
-    if (task.dueTime && task.dueOn) {
-      patch.dueTime = task.dueTime;
-      if (task.dueZone) patch.dueZone = task.dueZone;
-    }
-    if (task.githubPublic) patch.githubPublic = true;
-    if (task.isFavourite && task.favouritePosition != null) {
-      patch.favouritePosition = task.favouritePosition;
-    }
-    if (task.todayPosition != null) patch.todayPosition = task.todayPosition;
     if (task.notesHtml) patch.notesHtml = task.notesHtml;
     if (task.colour) patch.colour = task.colour;
     if (task.timeSpentSeconds) patch.timeSpentSeconds = task.timeSpentSeconds;
@@ -939,14 +893,6 @@ export function useTaskActions({
     if (Object.keys(patch).length) {
       await api("/api/todo/tasks", "PATCH", { id: created.id, ...patch });
     }
-    return created.id;
-  }
-
-  /** A task and its steps, made again after a delete. The delete took the
-      steps with it, so they come back under the task as it is now. */
-  async function recreateWithSteps(task: TodoTask, steps: TodoTask[]): Promise<void> {
-    const id = await remakeTask(task);
-    for (const step of steps) await remakeTask({ ...step, parentTaskId: id });
   }
 
   /** Delete a task. `undo: false` for a delete that is part of another
@@ -954,10 +900,6 @@ export function useTaskActions({
   async function removeTask(id: string, opts?: { undo?: boolean }) {
     const task = state.tasks.find((t) => t.id === id);
     if (!task) return;
-    // The delete takes the task's steps too: kept here for Undo.
-    const steps = state.tasks
-      .filter((t) => t.parentTaskId === id)
-      .sort((a, b) => a.position - b.position);
     setState((s) => ({ ...s, tasks: s.tasks.filter((t) => t.id !== id) }));
 
     try {
@@ -970,7 +912,7 @@ export function useTaskActions({
       // though the whole task had gone.
       if (opts?.undo !== false) {
         showUndo(t(task.parentTaskId ? "subtaskDeleted" : "taskDeleted"), () => {
-          void recreateWithSteps(task, steps).then(refresh);
+          void recreateTask(task).then(refresh);
         });
       }
     } catch (err) {
@@ -1022,7 +964,6 @@ export function useTaskActions({
   return {
     patchTaskLocal,
     mutateTask,
-    mutateTaskUndoable,
     startTodaySession,
     uncompleteSessionTask,
     skipSessionTask,
